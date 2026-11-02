@@ -1,5 +1,4 @@
-
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 
 class APIError(TypedDict):
@@ -7,11 +6,22 @@ class APIError(TypedDict):
     message: str
 
 
-class APIState(TypedDict, total=False):
+class APIRequest(TypedDict):
     api_name: str
     endpoint: str
+    method: NotRequired[str]
+    params: NotRequired[dict[str, Any]]
+    headers: NotRequired[dict[str, str]]
+    json_body: NotRequired[Any]
 
-    status: Literal["success", "error"]
-    data: dict[str, Any] | list[Any]
-    metadata: dict[str, Any]
-    error: APIError | None
+
+class APIState(TypedDict, total=False):
+    # Input
+    requests: list[APIRequest]
+
+    # Intermediate and final results
+    results: dict[str, dict[str, Any]]
+    errors: dict[str, APIError]
+
+    # Final execution status
+    status: Literal["success", "partial", "error"]

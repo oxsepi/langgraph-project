@@ -1,64 +1,67 @@
+from collections.abc import Sequence
 
 from langgraph.graph import END, START, StateGraph
 
-from langgraph_project.connectors.config import APIConfig
-from langgraph_project.graph.nodes import create_api_node
+from langgraph_project.connectors.manager import APIManager
+from langgraph_project.graph.nodes import (
+    create_api_node,
+    create_finalize_node,
+    create_validate_requests_node,
+)
 from langgraph_project.graph.state import APIState
 
 
-def build_multi_api_graph(configs: dict[str, APIConfig]):
+def build_multi_api_graph(
+    manager: APIManager,
+    api_names: Sequence[str] | None = None,
+):
     """Build a graph with one dedicated node per API source."""
 
-    if not configs:
-        raise ValueError("At least one API source is required.")
+    available_names = manager.registry.names
 
-    for name, config in configs.items():
-        if name != config.name:
-            raise ValueError(
-                f"Configuration key '{name}' does not match "
-                f"API name '{config.name}'."
-            )
+    if not available_names:
+        raise ValueError("At least one API source must be registered.")
+
+    selected_names = (
+        tuple(api_names)
+        if api_names is not None
+        else available_names
+    )
+
+    if not selected_names:
+        raise ValueError("At least one API source must be selected.")
+
+    if len(selected_names) != len(set(selected_names)):
+        raise ValueError("Duplicate API names are not allowed.")
+
+    for name in selected_names:
+        if not manager.registry.contains(name):
+            raise ValueError(f"Unknown API source: {name!r}.")
 
     builder = StateGraph(APIState)
 
-
-    def select_api(state: APIState) -> dict:
-        api_name = state.get("api_name")
-
-        if not isinstance(api_name, str) or api_name not in configs:
-            raise ValueError(
-                f"Unknown API source: {api_name!r}. "
-                f"Available sources: {list(configs)}"
-            )
-
-        endpoint = state.get("endpoint")
-
-        if not isinstance(endpoint, str) or not endpoint.strip():
-            raise ValueError(
-                "A non-empty endpoint is required."
-            )
-
-        return {}
-
-
-    builder.add_node("select_api", select_api)
-    builder.add_edge(START, "select_api")
-
-    routes = {}
-
-    for index, (name, config) in enumerate(configs.items()):
-        node_name = f"fetch_api_{index}"
-
-        builder.add_node(node_name, create_api_node(config))
-        routes[name] = node_name
-
-    builder.add_conditional_edges(
-        "select_api",
-        lambda state: state["api_name"],
-        routes,
+    builder.add_node(
+        "validate_requests",
+        create_validate_requests_node(manager, selected_names),
     )
 
-    for node_name in routes.values():
-        builder.add_edge(node_name, END)
+    builder.add_edge(START, "validate_requests")
+
+    previous_node = "validate_requests"
+
+    for index, api_name in enumerate(selected_names):
+        node_name = f"fetch_api_{index}"
+
+        builder.add_node(
+            node_name,
+            create_api_node(manager, api_name),
+        )
+
+        builder.add_edge(previous_node, node_name)
+        previous_node = node_name
+
+    builder.add_node("finalize", create_finalize_node())
+    builder.add_edge(previous_node, "finalize")
+    builder.add_edge("finalize", END)
 
     return builder.compile()
