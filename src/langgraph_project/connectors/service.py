@@ -56,6 +56,10 @@ class APIService:
                 api_name=self.config.name,
                 endpoint=endpoint,
                 status="error",
+                metadata={
+                    "http_status": getattr(self._client, "last_status_code", None),
+                    "content_type": getattr(self._client, "last_content_type", None),
+                },
                 error=APIErrorDetail(
                     type=type(exc).__name__,
                     message=str(exc),
@@ -72,7 +76,11 @@ class APIService:
             endpoint=endpoint,
             status="success",
             data=data,
-            metadata={"data_type": data_type},
+            metadata={
+                "data_type": data_type,
+                "http_status": getattr(self._client, "last_status_code", None),
+                "content_type": getattr(self._client, "last_content_type", None),
+            },
         )
 
     def close(self) -> None:

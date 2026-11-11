@@ -11,6 +11,11 @@ dependencies = [
     "langgraph>=1.2.16",
     "httpx>=0.28.1",
     "pydantic>=2.14.1",
+    "sqlalchemy>=2.1.8",
+    "alembic>=1.20.1",
+    "psycopg[binary]>=3.3.8",
+    "pydantic-settings>=2.16.2",
+    "python-dotenv>=1.2.4",
 ]
 
 [dependency-groups]

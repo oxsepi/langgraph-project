@@ -200,3 +200,14 @@ def test_client_is_closed_when_service_closes(
     service.close()
 
     mock_client.close.assert_called_once()
+
+
+def test_success_result_includes_http_status_and_content_type(service, mock_client):
+    mock_client.request_json.return_value = {"ok": True}
+    mock_client.last_status_code = 201
+    mock_client.last_content_type = "application/json"
+
+    result = service.fetch("/created")
+
+    assert result.metadata["http_status"] == 201
+    assert result.metadata["content_type"] == "application/json"

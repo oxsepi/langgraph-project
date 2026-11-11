@@ -20,3 +20,7 @@ class APIHTTPError(APIClientError):
 
 class APIResponseError(APIClientError):
     """The API response is too large, invalid, or unsupported."""
+
+
+class APITimeoutError(APIConnectionError):
+    """The API request exceeded its configured timeout."""

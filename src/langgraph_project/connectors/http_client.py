@@ -14,6 +14,7 @@ from .exceptions import (
     APIHTTPError,
     APIRequestError,
     APIResponseError,
+    APITimeoutError,
 )
 
 _METHOD_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
@@ -30,6 +31,8 @@ class HTTPAPIClient:
             trust_env=True,
         )
         self._closed = False
+        self.last_status_code: int | None = None
+        self.last_content_type: str | None = None
 
     def _build_url(self, endpoint: str) -> str:
         if not isinstance(endpoint, str) or not endpoint.strip():
@@ -80,6 +83,8 @@ class HTTPAPIClient:
         if self._closed:
             raise APIRequestError("HTTPAPIClient is closed")
 
+        self.last_status_code = None
+        self.last_content_type = None
         url = self._build_url(endpoint)
         method = method.upper().strip() if isinstance(method, str) else ""
         if not method or not _METHOD_RE.fullmatch(method):
@@ -96,6 +101,8 @@ class HTTPAPIClient:
                 headers=request_headers,
                 json=json_body,
             ) as response:
+                self.last_status_code = response.status_code
+                self.last_content_type = response.headers.get("content-type")
                 if not 200 <= response.status_code < 300:
                     raise APIHTTPError(response.status_code)
 
@@ -122,7 +129,7 @@ class HTTPAPIClient:
         except APIClientError:
             raise
         except httpx.TimeoutException as exc:
-            raise APIConnectionError(
+            raise APITimeoutError(
                 f"Request timed out for API '{self.config.name}'"
             ) from None
         except httpx.RequestError as exc:

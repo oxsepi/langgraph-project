@@ -53,3 +53,7 @@ Desktop.ini
 # Temporary files
 *.tmp
 *.bak
+
+/export_project.py
+/project_snapshot.txt
+/agentic_ai_project_brief.docx
