@@ -1,0 +1,205 @@
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any, Callable
+
+from langchain_core.tools import StructuredTool
+from pydantic import Field, create_model
+from sqlalchemy.orm import Session
+
+from langgraph_project.application.api_execution_service import APIExecutionService
+from langgraph_project.database.models.api_endpoint import (
+    APIEndpoint,
+    APIEndpointVersion,
+    APIParameter,
+)
+from langgraph_project.database.repositories.endpoint_repository import EndpointRepository
+
+_PYTHON_TYPE_MAP: dict[str, type] = {
+    "string": str,
+    "integer": int,
+    "number": float,
+    "boolean": bool,
+    "array": list,
+    "object": dict,
+}
+
+BODY_METHODS = {"POST", "PUT", "PATCH"}
+
+
+class ToolSchemaBuildError(Exception):
+    """Raised when an endpoint parameter schema cannot be converted into a tool schema."""
+
+
+def _build_tool_description(
+    endpoint: APIEndpoint,
+    version: APIEndpointVersion,
+    parameters: list[APIParameter],
+) -> str:
+
+    sections = [
+        f"Operation: {endpoint.name} ({endpoint.operation_key})",
+        f"Description: {endpoint.description}",
+        f"HTTP Method: {version.http_method}",
+        f"Path: {version.path}",
+    ]
+
+    if parameters:
+        param_lines = ["Parameters:"]
+        for p in parameters:
+            req_str = "required" if p.is_required else f"optional, default={p.default_value!r}"
+            desc = f": {p.description}" if p.description else ""
+            param_lines.append(f"  - {p.name} ({p.location}, {p.data_type}, {req_str}){desc}")
+        sections.append("\n".join(param_lines))
+
+    if version.http_method in BODY_METHODS or version.request_body_schema:
+        sections.append("Request Body: Accepts a 'body' JSON object containing payload fields.")
+
+    return "\n\n".join(sections)
+
+
+def _create_args_schema_for_endpoint(
+    operation_key: str,
+    version: APIEndpointVersion,
+    parameters: list[APIParameter],
+) -> type:
+    """تولید داینامیک Pydantic Model با جلوگیری از تداخل نام و اعتبارسنجی دقیق انواع داده."""
+    field_definitions: dict[str, tuple[type, Any]] = {}
+    seen_names: set[str] = set()
+
+    for param in parameters:
+        if param.name in seen_names:
+            raise ToolSchemaBuildError(
+                f"Duplicate parameter name '{param.name}' detected for endpoint '{operation_key}'."
+            )
+        seen_names.add(param.name)
+
+        if param.name == "body":
+            raise ToolSchemaBuildError(
+                f"Parameter name 'body' in endpoint '{operation_key}' conflicts with the reserved payload field."
+            )
+
+        if param.data_type not in _PYTHON_TYPE_MAP:
+            raise ToolSchemaBuildError(
+                f"Unsupported data_type '{param.data_type}' for parameter '{param.name}' in endpoint '{operation_key}'."
+            )
+
+        py_type = _PYTHON_TYPE_MAP[param.data_type]
+        default_val = ... if param.is_required else param.default_value
+
+        field_definitions[param.name] = (
+            py_type,
+            Field(default=default_val, description=param.description or ""),
+        )
+
+    if version.http_method in BODY_METHODS or version.request_body_schema:
+        is_body_required = bool(version.request_body_schema)
+        field_definitions["body"] = (
+            dict,
+            Field(
+                default=... if is_body_required else None,
+                description="JSON body payload for this request.",
+            ),
+        )
+
+    return create_model(
+        f"{operation_key.capitalize()}ArgsSchema",
+        **field_definitions,
+    )
+
+
+def _make_tool_executor(
+    execution_service: APIExecutionService,
+    workspace_id: uuid.UUID,
+    endpoint_id: uuid.UUID,
+    has_body: bool,
+) -> Callable[..., str]:
+    def _execute(**kwargs: Any) -> str:
+        json_body = None
+        parameters = dict(kwargs)
+
+        if has_body and "body" in parameters:
+            json_body = parameters.pop("body")
+
+        result = execution_service.execute(
+            workspace_id=workspace_id,
+            endpoint_id=endpoint_id,
+            parameters=parameters,
+            json_body=json_body,
+        )
+
+        if result.status == "succeeded":
+            return json.dumps(
+                {"status": "success", "data": result.data},
+                ensure_ascii=False,
+            )
+
+        return json.dumps(
+            {
+                "status": "error",
+                "error_code": result.error_code,
+                "error_message": result.error_message,
+            },
+            ensure_ascii=False,
+        )
+
+    return _execute
+
+
+def create_tool_from_endpoint(
+    endpoint: APIEndpoint,
+    version: APIEndpointVersion,
+    parameters: list[APIParameter],
+    workspace_id: uuid.UUID,
+    execution_service: APIExecutionService,
+) -> StructuredTool:
+    has_body = version.http_method in BODY_METHODS or bool(version.request_body_schema)
+    args_schema = _create_args_schema_for_endpoint(
+        endpoint.operation_key,
+        version,
+        parameters,
+    )
+    description = _build_tool_description(endpoint, version, parameters)
+    executor = _make_tool_executor(
+        execution_service=execution_service,
+        workspace_id=workspace_id,
+        endpoint_id=endpoint.id,
+        has_body=has_body,
+    )
+
+    return StructuredTool(
+        name=endpoint.operation_key,
+        description=description,
+        args_schema=args_schema,
+        func=executor,
+    )
+
+
+def load_workspace_tools(
+    session: Session,
+    workspace_id: uuid.UUID,
+    execution_service: APIExecutionService,
+    *,
+    endpoint_repository_factory: Callable[[Session], EndpointRepository] = EndpointRepository,
+) -> list[StructuredTool]:
+    endpoint_repo = endpoint_repository_factory(session)
+    available_endpoints = endpoint_repo.list_available_by_workspace(workspace_id)
+
+    tools: list[StructuredTool] = []
+    for endpoint in available_endpoints:
+        active_version = endpoint_repo.get_active_version(endpoint.id)
+        if active_version is None:
+            continue
+
+        parameters = endpoint_repo.list_parameters(active_version.id)
+        tool = create_tool_from_endpoint(
+            endpoint=endpoint,
+            version=active_version,
+            parameters=parameters,
+            workspace_id=workspace_id,
+            execution_service=execution_service,
+        )
+        tools.append(tool)
+
+    return tools

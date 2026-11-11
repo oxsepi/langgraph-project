@@ -182,3 +182,20 @@ def test_endpoint_repository_lists_parameters_for_version():
     assert result == expected
     statement = session.scalars.call_args.args[0]
     assert "api_parameters.endpoint_version_id" in str(statement)
+
+def test_endpoint_repository_lists_available_endpoints_for_workspace():
+    from langgraph_project.database.repositories.endpoint_repository import EndpointRepository
+
+    session = MagicMock()
+    expected_endpoints = [object(), object()]
+    session.scalars.return_value.all.return_value = expected_endpoints
+    repository = EndpointRepository(session)
+    workspace_id = uuid.uuid4()
+
+    result = repository.list_available_by_workspace(workspace_id)
+
+    assert result == expected_endpoints
+    statement = session.scalars.call_args.args[0]
+    compiled_query = str(statement)
+    assert "api_endpoints.api_source_id = api_sources.id" in compiled_query
+    assert "api_sources.workspace_id =" in compiled_query    

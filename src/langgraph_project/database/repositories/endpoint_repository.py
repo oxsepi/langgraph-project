@@ -9,6 +9,7 @@ from langgraph_project.database.models.api_endpoint import (
     APIEndpointVersion,
     APIParameter,
 )
+from langgraph_project.database.models.api_source import APISource
 from langgraph_project.database.repositories.api_source_repository import (
     _validate_pagination,
 )
@@ -93,6 +94,7 @@ class EndpointRepository(BaseRepository[APIEndpoint]):
             .offset(offset)
         )
         return list(self.session.scalars(statement).all())
+
     def list_parameters(
         self,
         endpoint_version_id: uuid.UUID,
@@ -105,3 +107,22 @@ class EndpointRepository(BaseRepository[APIEndpoint]):
         )
         return list(self.session.scalars(statement).all())
 
+    def list_available_by_workspace(
+        self,
+        workspace_id: uuid.UUID,
+    ) -> list[APIEndpoint]:
+        """Return active endpoints from active sources in the workspace."""
+        statement = (
+            select(APIEndpoint)
+            .join(
+                APISource,
+                APIEndpoint.api_source_id == APISource.id,
+            )
+            .where(
+                APISource.workspace_id == workspace_id,
+                APISource.status == "active",
+                APIEndpoint.is_enabled.is_(True),
+            )
+            .order_by(APIEndpoint.name, APIEndpoint.id)
+        )
+        return list(self.session.scalars(statement).all())
