@@ -23,6 +23,11 @@ from langgraph_project.database.models.api_endpoint import (
 )
 from langgraph_project.database.repositories.endpoint_repository import EndpointRepository
 
+from langgraph_project.application.exceptions import (
+    ParameterValidationError,
+    ResourceNotActiveError,
+)
+from langgraph_project.application.secrets import SecretNotFoundError
 
 @pytest.fixture
 def workspace_id() -> uuid.UUID:
@@ -301,3 +306,72 @@ def test_load_workspace_tools_empty_when_no_endpoints(workspace_id):
 
     assert tools == []
     mock_repo.get_active_version.assert_not_called()
+
+
+
+
+def test_tool_catches_parameter_validation_error_and_marks_retryable(
+    workspace_id, get_endpoint
+):
+    endpoint, version = get_endpoint
+    parameters = [
+        APIParameter(
+            name="well_id",
+            location="path",
+            data_type="string",
+            is_required=True,
+        ),
+        APIParameter(
+            name="limit",
+            location="query",
+            data_type="integer",
+            is_required=False,
+            default_value=10,
+            validation_rules={"maximum": 100},
+        ),
+    ]
+
+    mock_service = MagicMock(spec=APIExecutionService)
+    mock_service.execute.side_effect = ParameterValidationError(
+        "Parameter 'limit' exceeds its maximum."
+    )
+
+    tool = create_tool_from_endpoint(
+        endpoint=endpoint,
+        version=version,
+        parameters=parameters,
+        workspace_id=workspace_id,
+        execution_service=mock_service,
+    )
+
+    raw_response = tool.invoke({"well_id": "W-1", "limit": 500})
+    payload = json.loads(raw_response)
+
+    assert payload["status"] == "error"
+    assert payload["error_code"] == "PARAMETER_VALIDATION_ERROR"
+    assert "exceeds its maximum" in payload["error_message"]
+    assert payload["retryable"] is True
+
+
+def test_tool_sanitizes_secret_not_found_error(workspace_id, get_endpoint):
+    endpoint, version = get_endpoint
+    mock_service = MagicMock(spec=APIExecutionService)
+    mock_service.execute.side_effect = SecretNotFoundError(
+        "Secret referenced by environment variable 'SUPER_SECRET_DRILLING_KEY' was not found"
+    )
+
+    tool = create_tool_from_endpoint(
+        endpoint=endpoint,
+        version=version,
+        parameters=[],
+        workspace_id=workspace_id,
+        execution_service=mock_service,
+    )
+
+    raw_response = tool.invoke({})
+    payload = json.loads(raw_response)
+
+    assert payload["status"] == "error"
+    assert payload["error_code"] == "CONFIGURATION_ERROR"
+    assert payload["retryable"] is False
+    assert "SUPER_SECRET_DRILLING_KEY" not in raw_response

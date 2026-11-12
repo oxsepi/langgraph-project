@@ -1,19 +1,36 @@
-from langgraph_project.connectors.manager import APIManager
-from langgraph_project.graph.multi_api_builder import (
-    build_multi_api_graph,
-)
+from __future__ import annotations
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import ToolNode
+
+from langgraph_project.graph.nodes import create_agent_node
+from langgraph_project.graph.routing import route_agent_output
+from langgraph_project.graph.state import AgentState
 
 
-def build_api_graph(
-    manager: APIManager,
-    api_name: str,
+def build_agent_graph(
+    model: BaseChatModel,
+    tools: list[BaseTool],
+    *,
+    checkpointer: BaseCheckpointSaver | None = None,
 ):
-    """Build a graph that fetches data from one API."""
+    builder = StateGraph(AgentState)
 
-    if not manager.registry.contains(api_name):
-        raise ValueError(f"Unknown API source: {api_name!r}.")
+    builder.add_node("agent", create_agent_node(model, tools))
+    builder.add_node("tools", ToolNode(tools))
 
-    return build_multi_api_graph(
-        manager=manager,
-        api_names=[api_name],
+    builder.add_edge(START, "agent")
+    builder.add_conditional_edges(
+        "agent",
+        route_agent_output,
+        {
+            "tools": "tools",
+            END: END,
+        },
     )
+    builder.add_edge("tools", "agent")
+
+    return builder.compile(checkpointer=checkpointer)

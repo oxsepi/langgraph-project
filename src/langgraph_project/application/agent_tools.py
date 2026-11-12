@@ -9,6 +9,13 @@ from pydantic import Field, create_model
 from sqlalchemy.orm import Session
 
 from langgraph_project.application.api_execution_service import APIExecutionService
+from langgraph_project.application.exceptions import (
+    ApplicationServiceError,
+    ParameterValidationError,
+    ResourceNotActiveError,
+    ResourceNotFoundError,
+)
+from langgraph_project.application.secrets import SecretNotFoundError
 from langgraph_project.database.models.api_endpoint import (
     APIEndpoint,
     APIEndpointVersion,
@@ -37,7 +44,6 @@ def _build_tool_description(
     version: APIEndpointVersion,
     parameters: list[APIParameter],
 ) -> str:
-
     sections = [
         f"Operation: {endpoint.name} ({endpoint.operation_key})",
         f"Description: {endpoint.description}",
@@ -50,7 +56,10 @@ def _build_tool_description(
         for p in parameters:
             req_str = "required" if p.is_required else f"optional, default={p.default_value!r}"
             desc = f": {p.description}" if p.description else ""
-            param_lines.append(f"  - {p.name} ({p.location}, {p.data_type}, {req_str}){desc}")
+            rules_str = f" [rules: {p.validation_rules}]" if p.validation_rules else ""
+            param_lines.append(
+                f"  - {p.name} ({p.location}, {p.data_type}, {req_str}){rules_str}{desc}"
+            )
         sections.append("\n".join(param_lines))
 
     if version.http_method in BODY_METHODS or version.request_body_schema:
@@ -64,7 +73,6 @@ def _create_args_schema_for_endpoint(
     version: APIEndpointVersion,
     parameters: list[APIParameter],
 ) -> type:
-    """تولید داینامیک Pydantic Model با جلوگیری از تداخل نام و اعتبارسنجی دقیق انواع داده."""
     field_definitions: dict[str, tuple[type, Any]] = {}
     seen_names: set[str] = set()
 
@@ -122,12 +130,43 @@ def _make_tool_executor(
         if has_body and "body" in parameters:
             json_body = parameters.pop("body")
 
-        result = execution_service.execute(
-            workspace_id=workspace_id,
-            endpoint_id=endpoint_id,
-            parameters=parameters,
-            json_body=json_body,
-        )
+        try:
+            result = execution_service.execute(
+                workspace_id=workspace_id,
+                endpoint_id=endpoint_id,
+                parameters=parameters,
+                json_body=json_body,
+            )
+        except ParameterValidationError as exc:
+            return json.dumps(
+                {
+                    "status": "error",
+                    "error_code": "PARAMETER_VALIDATION_ERROR",
+                    "error_message": str(exc),
+                    "retryable": True,
+                },
+                ensure_ascii=False,
+            )
+        except (ResourceNotFoundError, ResourceNotActiveError) as exc:
+            return json.dumps(
+                {
+                    "status": "error",
+                    "error_code": "RESOURCE_UNAVAILABLE",
+                    "error_message": str(exc),
+                    "retryable": False,
+                },
+                ensure_ascii=False,
+            )
+        except (SecretNotFoundError, ApplicationServiceError):
+            return json.dumps(
+                {
+                    "status": "error",
+                    "error_code": "CONFIGURATION_ERROR",
+                    "error_message": "The endpoint configuration or authentication credentials are invalid.",
+                    "retryable": False,
+                },
+                ensure_ascii=False,
+            )
 
         if result.status == "succeeded":
             return json.dumps(
@@ -140,6 +179,7 @@ def _make_tool_executor(
                 "status": "error",
                 "error_code": result.error_code,
                 "error_message": result.error_message,
+                "retryable": result.status == "timeout",
             },
             ensure_ascii=False,
         )

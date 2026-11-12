@@ -1,14 +1,21 @@
-from langgraph_project.graph.state import APIRequest, APIState
+from __future__ import annotations
+
+from typing import Literal
+
+from langchain_core.messages import AIMessage
+from langgraph.graph import END
+
+from langgraph_project.graph.state import AgentState
 
 
-def get_api_request(
-    state: APIState,
-    api_name: str,
-) -> APIRequest | None:
-    """Return the request assigned to an API source."""
+def route_agent_output(state: AgentState) -> Literal["tools", "__end__"]:
+    """Route workflow either to tools or to finish the reasoning cycle."""
+    messages = state.get("messages")
+    if not messages:
+        return END
 
-    for request in state.get("requests", []):
-        if request["api_name"] == api_name:
-            return request
+    last_message = messages[-1]
+    if isinstance(last_message, AIMessage) and getattr(last_message, "tool_calls", None):
+        return "tools"
 
-    return None
+    return END

@@ -1,27 +1,13 @@
-from typing import Any, Literal, NotRequired, TypedDict
+from __future__ import annotations
+
+import uuid
+from typing import Annotated, TypedDict
+
+from langchain_core.messages import BaseMessage
+from langgraph.graph.message import add_messages
 
 
-class APIError(TypedDict):
-    type: str
-    message: str
-
-
-class APIRequest(TypedDict):
-    api_name: str
-    endpoint: str
-    method: NotRequired[str]
-    params: NotRequired[dict[str, Any]]
-    headers: NotRequired[dict[str, str]]
-    json_body: NotRequired[Any]
-
-
-class APIState(TypedDict, total=False):
-    # Input
-    requests: list[APIRequest]
-
-    # Intermediate and final results
-    results: dict[str, dict[str, Any]]
-    errors: dict[str, APIError]
-
-    # Final execution status
-    status: Literal["success", "partial", "error"]
+class AgentState(TypedDict):
+    """Agent graph state model based on message history and workspace identifier."""
+    messages: Annotated[list[BaseMessage], add_messages]
+    workspace_id: uuid.UUID
