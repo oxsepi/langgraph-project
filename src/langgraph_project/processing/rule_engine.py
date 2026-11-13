@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Literal, Sequence
+
+from langgraph_project.database.models.metric_definition import MetricDefinition
+from langgraph_project.processing.field_mapping import MappedMetricValue
+
+Severity = Literal["INFO", "WARNING", "CRITICAL"]
+
+
+class RuleEvaluationError(Exception):
+    """Raised when rule structure or evaluation parameters are invalid."""
+
+
+@dataclass(frozen=True, slots=True)
+class RuleDefinition:
+    """Represents a single declarative threshold rule."""
+    rule_id: str
+    operator: str  # '>', '<', '>=', '<=', '==', '!=', 'between', 'outside'
+    threshold: Any
+    severity: Severity = "WARNING"
+    message: str = "Metric threshold condition triggered."
+
+
+@dataclass(frozen=True, slots=True)
+class RuleAlert:
+    """Represents an alert triggered by a rule evaluation."""
+    rule_id: str
+    metric_key: str
+    observed_value: Any
+    threshold: Any
+    severity: Severity
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class MetricEvaluationResult:
+    """Aggregated evaluation results for a single metric."""
+    metric_key: str
+    observed_value: Any
+    has_violation: bool
+    alerts: tuple[RuleAlert, ...]
+
+
+class RuleEvaluator:
+    """Evaluates declarative safety and business rules on numeric and categorical telemetry."""
+
+    @classmethod
+    def evaluate_condition(cls, value: Any, operator: str, threshold: Any) -> bool:
+        """Evaluate if value triggers the condition operator against threshold."""
+        op = operator.strip().lower()
+
+        try:
+            if op in (">", "gt"):
+                return bool(value > threshold)
+            elif op in ("<", "lt"):
+                return bool(value < threshold)
+            elif op in (">=", "gte"):
+                return bool(value >= threshold)
+            elif op in ("<=", "lte"):
+                return bool(value <= threshold)
+            elif op in ("==", "eq"):
+                return bool(value == threshold)
+            elif op in ("!=", "ne"):
+                return bool(value != threshold)
+            elif op == "between":
+                if not isinstance(threshold, (list, tuple)) or len(threshold) != 2:
+                    raise RuleEvaluationError("Operator 'between' requires threshold as [min, max].")
+                return bool(threshold[0] <= value <= threshold[1])
+            elif op == "outside":
+                if not isinstance(threshold, (list, tuple)) or len(threshold) != 2:
+                    raise RuleEvaluationError("Operator 'outside' requires threshold as [min, max].")
+                return bool(value < threshold[0] or value > threshold[1])
+            else:
+                raise RuleEvaluationError(f"Unsupported rule operator '{operator}'.")
+        except TypeError as exc:
+            raise RuleEvaluationError(
+                f"Cannot compare value '{value}' ({type(value).__name__}) with threshold '{threshold}'."
+            ) from exc
+
+    @classmethod
+    def evaluate(
+        cls,
+        metric_key: str,
+        value: Any,
+        rules: Sequence[RuleDefinition],
+    ) -> MetricEvaluationResult:
+        """Evaluate a sequence of rules against an observed value."""
+        alerts: list[RuleAlert] = []
+
+        if value is None:
+            return MetricEvaluationResult(
+                metric_key=metric_key,
+                observed_value=value,
+                has_violation=False,
+                alerts=(),
+            )
+
+        for rule in rules:
+            triggered = cls.evaluate_condition(value, rule.operator, rule.threshold)
+            if triggered:
+                alerts.append(
+                    RuleAlert(
+                        rule_id=rule.rule_id,
+                        metric_key=metric_key,
+                        observed_value=value,
+                        threshold=rule.threshold,
+                        severity=rule.severity,
+                        message=rule.message,
+                    )
+                )
+
+        return MetricEvaluationResult(
+            metric_key=metric_key,
+            observed_value=value,
+            has_violation=len(alerts) > 0,
+            alerts=tuple(alerts),
+        )
+
+    @classmethod
+    def parse_rules_from_metric(cls, metric: MetricDefinition) -> list[RuleDefinition]:
+        """Extract declarative rule definitions from a MetricDefinition metadata field."""
+        if not metric.metadata_json or not isinstance(metric.metadata_json, dict):
+            return []
+
+        rules_raw = metric.metadata_json.get("rules", [])
+        if not isinstance(rules_raw, list):
+            return []
+
+        rules: list[RuleDefinition] = []
+        for i, item in enumerate(rules_raw, start=1):
+            if not isinstance(item, dict):
+                continue
+            rule_id = str(item.get("id") or f"{metric.key}_rule_{i}")
+            operator = str(item.get("operator") or ">")
+            threshold = item.get("threshold")
+            severity: Severity = item.get("severity", "WARNING")
+            message = str(item.get("message") or f"{metric.name or metric.key} condition triggered.")
+
+            rules.append(
+                RuleDefinition(
+                    rule_id=rule_id,
+                    operator=operator,
+                    threshold=threshold,
+                    severity=severity,
+                    message=message,
+                )
+            )
+
+        return rules
+
+    @classmethod
+    def evaluate_mapped_metrics(
+        cls,
+        mapped_values: Sequence[MappedMetricValue],
+        rules_by_key: dict[str, Sequence[RuleDefinition]],
+    ) -> list[MetricEvaluationResult]:
+        """Convenience method to evaluate rules across multiple mapped metric results."""
+        evaluations: list[MetricEvaluationResult] = []
+
+        for item in mapped_values:
+            rules = rules_by_key.get(item.metric_key, ())
+            result = cls.evaluate(item.metric_key, item.extracted_value, rules)
+            evaluations.append(result)
+
+        return evaluations

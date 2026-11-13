@@ -6,6 +6,14 @@ from langgraph_project.processing.field_mapping import (
     apply_transformation,
     extract_value_by_path,
 )
+from langgraph_project.processing.rule_engine import (
+    MetricEvaluationResult,
+    RuleAlert,
+    RuleDefinition,
+    RuleEvaluationError,
+    RuleEvaluator,
+    Severity,
+)
 from langgraph_project.processing.unit_converter import (
     IncompatibleUnitError,
     UnitConversionError,
@@ -18,7 +26,13 @@ __all__ = [
     "FieldMappingService",
     "IncompatibleUnitError",
     "MappedMetricValue",
+    "MetricEvaluationResult",
     "MissingRequiredFieldError",
+    "RuleAlert",
+    "RuleDefinition",
+    "RuleEvaluationError",
+    "RuleEvaluator",
+    "Severity",
     "UnitConversionError",
     "UnitConverter",
     "UnknownUnitError",
