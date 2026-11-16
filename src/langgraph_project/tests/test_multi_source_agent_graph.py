@@ -11,10 +11,25 @@ from langchain_core.tools import BaseTool, tool
 from pydantic import Field
 import pytest
 
-from langgraph_project.application.warehouse_tools import query_rig_inventory
 from langgraph_project.graph.builder import build_agent_graph
 from langgraph_project.graph.llm import get_local_chat_model
 from langgraph_project.processing.rule_engine import RuleDefinition
+from langgraph_project.tests.fixtures.warehouse_catalog import query_simulated_inventory
+
+
+@tool
+def query_rig_inventory(
+    category: str = "all",
+    min_pressure_psi: float | None = None,
+    available_only: bool = True,
+) -> str:
+    """Query rig base warehouse inventory for equipment, drill bits, and high-pressure seals."""
+    res = query_simulated_inventory(
+        category=category,
+        min_pressure_psi=min_pressure_psi,
+        available_only=available_only,
+    )
+    return json.dumps(res, ensure_ascii=False)
 
 
 # Mock chat model for automated regression tests

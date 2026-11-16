@@ -56,9 +56,15 @@ def create_data_guard_node(
 
             if isinstance(payload, dict):
                 alerts = []
+                data_layer = payload.get("data") if isinstance(payload.get("data"), dict) else {}
                 for metric_key, metric_rules in rules.items():
+                    val = None
                     if metric_key in payload:
                         val = payload[metric_key]
+                    elif metric_key in data_layer:
+                        val = data_layer[metric_key]
+
+                    if val is not None:
                         eval_res = RuleEvaluator.evaluate(metric_key, val, metric_rules)
                         for alert in eval_res.alerts:
                             alerts.append({
@@ -72,11 +78,15 @@ def create_data_guard_node(
 
                 if alerts:
                     all_triggered_alerts.extend(alerts)
-                    payload["safety_guard"] = {
+                    safety_info = {
                         "has_violation": True,
                         "alerts": alerts,
                         "summary": f"SAFETY ALERT: {len(alerts)} threshold violation(s) detected.",
                     }
+                    payload["safety_guard"] = safety_info
+                    if isinstance(payload.get("data"), dict):
+                        payload["data"]["safety_guard"] = safety_info
+
                     enriched_tool_messages.append(
                         ToolMessage(
                             content=json.dumps(payload, ensure_ascii=False),

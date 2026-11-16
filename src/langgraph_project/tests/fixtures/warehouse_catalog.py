@@ -1,24 +1,22 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 import json
-from typing import Any, Sequence
-from langchain_core.tools import tool
+from typing import Any
 
 
 @dataclass(frozen=True, slots=True)
 class InventoryItem:
     item_id: str
     name: str
-    category: str  # "drill_bit", "bop_seal", "mud_additive", "valve"
+    category: str
     size_inch: float | None
     max_pressure_rating_psi: float
     stock_quantity: int
     shelf_location: str
-    status: str  # "certified_available", "quarantined", "out_of_stock"
+    status: str
 
 
-# Simulated enterprise warehouse inventory database
 RIG_INVENTORY_DATABASE: list[InventoryItem] = [
     InventoryItem(
         item_id="BIT-PDC-850-HD",
@@ -83,19 +81,12 @@ RIG_INVENTORY_DATABASE: list[InventoryItem] = [
 ]
 
 
-@tool
-def query_rig_inventory(
+def query_simulated_inventory(
     category: str = "all",
     min_pressure_psi: float | None = None,
     available_only: bool = True,
-) -> str:
-    """Query rig base warehouse inventory for equipment, drill bits, and high-pressure seals.
-    
-    Args:
-        category: Filter by category ('drill_bit', 'bop_seal', or 'all').
-        min_pressure_psi: Minimum required pressure rating in PSI (e.g., 4500 to match critical downhole pressure).
-        available_only: If True, only returns items currently in stock (> 0).
-    """
+) -> dict[str, Any]:
+    """Helper simulating warehouse inventory response payload."""
     cat_filter = category.strip().lower()
     matches = []
 
@@ -111,7 +102,7 @@ def query_rig_inventory(
 
         matches.append(asdict(item))
 
-    result_payload = {
+    return {
         "matched_count": len(matches),
         "filter_criteria": {
             "category": category,
@@ -120,5 +111,3 @@ def query_rig_inventory(
         },
         "items": matches,
     }
-
-    return json.dumps(result_payload, ensure_ascii=False)
