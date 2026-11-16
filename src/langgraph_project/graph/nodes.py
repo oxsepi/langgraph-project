@@ -37,6 +37,7 @@ def create_data_guard_node(
             return {"messages": []}
 
         enriched_tool_messages = []
+        all_triggered_alerts: list[dict[str, Any]] = []
 
         # Find trailing ToolMessages
         for msg in reversed(messages):
@@ -70,6 +71,7 @@ def create_data_guard_node(
                             })
 
                 if alerts:
+                    all_triggered_alerts.extend(alerts)
                     payload["safety_guard"] = {
                         "has_violation": True,
                         "alerts": alerts,
@@ -86,7 +88,12 @@ def create_data_guard_node(
 
         if enriched_tool_messages:
             enriched_tool_messages.reverse()
-            return {"messages": enriched_tool_messages}
+            has_crit = any(a["severity"] == "CRITICAL" for a in all_triggered_alerts)
+            return {
+                "messages": enriched_tool_messages,
+                "alerts": all_triggered_alerts,
+                "has_critical_violation": has_crit,
+            }
 
         return {"messages": []}
 

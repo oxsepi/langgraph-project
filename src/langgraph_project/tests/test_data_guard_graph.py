@@ -105,6 +105,11 @@ def test_data_guard_enriches_tool_message_on_critical_violation():
     assert len(payload["safety_guard"]["alerts"]) == 2
     assert {a["severity"] for a in payload["safety_guard"]["alerts"]} == {"WARNING", "CRITICAL"}
 
+    # Verify structured AgentState fields for frontend and persistence
+    assert "alerts" in final_state
+    assert len(final_state["alerts"]) == 2
+    assert final_state["has_critical_violation"] is True
+
     # Verify that the model received the enriched ToolMessage in its second call
     model_second_call_context = mock_model.calls[1]
     received_tool_msg = model_second_call_context[-1]
