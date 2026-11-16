@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from typing import Any, Callable
+import json
+from typing import Any, Callable, Sequence
 
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
 
 from langgraph_project.graph.state import AgentState
+from langgraph_project.processing.rule_engine import RuleDefinition, RuleEvaluator
 
 
 def create_agent_node(
@@ -20,3 +23,71 @@ def create_agent_node(
         return {"messages": [response]}
 
     return agent_node
+
+
+def create_data_guard_node(
+    rules_by_metric: dict[str, Sequence[RuleDefinition]] | None = None,
+) -> Callable[[AgentState], dict[str, Any]]:
+    """Node that intercepts ToolMessages, evaluates declarative rules, and enriches payloads with safety alerts."""
+    rules = rules_by_metric or {}
+
+    def data_guard_node(state: AgentState) -> dict[str, Any]:
+        messages = state.get("messages", [])
+        if not messages or not rules:
+            return {"messages": []}
+
+        enriched_tool_messages = []
+
+        # Find trailing ToolMessages
+        for msg in reversed(messages):
+            if not isinstance(msg, ToolMessage):
+                break
+
+            raw_content = msg.content
+            payload = None
+            if isinstance(raw_content, str):
+                try:
+                    payload = json.loads(raw_content)
+                except Exception:
+                    payload = None
+            elif isinstance(raw_content, dict):
+                payload = dict(raw_content)
+
+            if isinstance(payload, dict):
+                alerts = []
+                for metric_key, metric_rules in rules.items():
+                    if metric_key in payload:
+                        val = payload[metric_key]
+                        eval_res = RuleEvaluator.evaluate(metric_key, val, metric_rules)
+                        for alert in eval_res.alerts:
+                            alerts.append({
+                                "rule_id": alert.rule_id,
+                                "metric": alert.metric_key,
+                                "observed_value": alert.observed_value,
+                                "threshold": alert.threshold,
+                                "severity": alert.severity,
+                                "message": alert.message,
+                            })
+
+                if alerts:
+                    payload["safety_guard"] = {
+                        "has_violation": True,
+                        "alerts": alerts,
+                        "summary": f"SAFETY ALERT: {len(alerts)} threshold violation(s) detected.",
+                    }
+                    enriched_tool_messages.append(
+                        ToolMessage(
+                            content=json.dumps(payload, ensure_ascii=False),
+                            tool_call_id=msg.tool_call_id,
+                            id=msg.id,
+                            name=getattr(msg, "name", None),
+                        )
+                    )
+
+        if enriched_tool_messages:
+            enriched_tool_messages.reverse()
+            return {"messages": enriched_tool_messages}
+
+        return {"messages": []}
+
+    return data_guard_node
