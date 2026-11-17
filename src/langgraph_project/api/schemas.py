@@ -45,3 +45,33 @@ class AgentQueryResponse(BaseModel):
     steps: list[AgentStep] = Field(default_factory=list, description="Execution steps trace")
     alerts: list[AgentAlert] = Field(default_factory=list, description="Triggered safety alerts")
     has_critical_violation: bool = False
+
+
+class WorkspaceItemResponse(BaseModel):
+    """Workspace summary for front-end selector."""
+    id: uuid.UUID
+    name: str
+    slug: str
+    description: str | None = None
+    status: str = "active"
+
+
+class EndpointItemResponse(BaseModel):
+    """Endpoint detail summary for workspace inspection."""
+    id: uuid.UUID
+    operation_key: str
+    name: str
+    description: str | None = None
+    http_method: str
+    path: str
+    is_enabled: bool = True
+
+
+class RuleItemResponse(BaseModel):
+    """Declarative safety rule definition for front-end display."""
+    rule_id: str
+    metric: str
+    operator: str
+    threshold: Any
+    severity: str
+    message: str
