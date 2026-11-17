@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from langgraph_project.api.routes import health
+
+
+def create_app() -> FastAPI:
+    """Factory creating and configuring the FastAPI application."""
+    app = FastAPI(
+        title="Agentic AI Drilling & Telemetry Platform",
+        description="Reusable Agentic AI backend powered by LangGraph, PostgreSQL, and deterministic safety guards.",
+        version="0.1.0",
+        docs_url="/docs",
+        redoc_url="/redoc",
+    )
+
+    # Configure CORS for local development (React Vite dev server on 5173 / 3000)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Register routers
+    app.include_router(health.router, prefix="/api")
+
+    return app
+
+
+app = create_app()

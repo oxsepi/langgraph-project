@@ -17,6 +17,8 @@ dependencies = [
     "pydantic-settings>=2.16.2",
     "python-dotenv>=1.2.4",
     "langchain-openai>=1.7.4",
+    "fastapi>=0.163.1",
+    "uvicorn>=0.54.0",
 ]
 
 [dependency-groups]
