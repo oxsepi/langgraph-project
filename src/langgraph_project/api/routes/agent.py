@@ -6,6 +6,7 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy.orm import Session
 
@@ -158,4 +159,97 @@ def execute_agent_query(
         steps=steps,
         alerts=alerts,
         has_critical_violation=bool(final_state.get("has_critical_violation", False)),
+    )
+
+
+def generate_agent_events(
+    graph: Any,
+    initial_state: dict[str, Any],
+    workspace_id: uuid.UUID,
+) -> Generator[str, None, None]:
+    """Yield Server-Sent Events (SSE) representing agent execution steps."""
+    yield f"data: {json.dumps({'event': 'start', 'prompt': initial_state['messages'][0].content, 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
+
+    try:
+        for chunk in graph.stream(initial_state, stream_mode="updates"):
+            for node_name, node_update in chunk.items():
+                if node_name == "agent":
+                    messages = node_update.get("messages", [])
+                    for msg in messages:
+                        if isinstance(msg, AIMessage):
+                            if msg.tool_calls:
+                                for tc in msg.tool_calls:
+                                    payload = {
+                                        "event": "tool_call",
+                                        "tool": tc.get("name"),
+                                        "args": tc.get("args"),
+                                    }
+                                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                            if msg.content:
+                                payload = {
+                                    "event": "ai_message",
+                                    "content": str(msg.content),
+                                }
+                                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+                elif node_name == "process_and_guard":
+                    alerts = node_update.get("alerts", [])
+                    has_crit = node_update.get("has_critical_violation", False)
+                    messages = node_update.get("messages", [])
+                    tool_output = None
+                    if messages:
+                        raw = messages[-1].content
+                        if isinstance(raw, str):
+                            try:
+                                tool_output = json.loads(raw)
+                            except Exception:
+                                tool_output = raw
+                        else:
+                            tool_output = raw
+
+                    payload = {
+                        "event": "tool_result",
+                        "tool_output": tool_output,
+                        "alerts": alerts,
+                        "has_critical_violation": has_crit,
+                    }
+                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+        yield f"data: {json.dumps({'event': 'completed', 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+    except Exception as exc:
+        err_payload = {"event": "error", "message": str(exc)}
+        yield f"data: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+
+
+@router.post("/stream")
+def stream_agent_query(
+    request: AgentQueryRequest,
+    session: Session = Depends(get_db_session),
+    execution_service: APIExecutionService = Depends(get_execution_service),
+    chat_model: Any = Depends(get_chat_model),
+    safety_rules: dict[str, Sequence[RuleDefinition]] = Depends(get_safety_rules),
+) -> StreamingResponse:
+    """Stream LangGraph agent reasoning events as Server-Sent Events (SSE)."""
+    tools = load_workspace_tools(
+        session=session,
+        workspace_id=request.workspace_id,
+        execution_service=execution_service,
+    )
+
+    graph = build_agent_graph(
+        model=chat_model,
+        tools=tools,
+        rules_by_metric=safety_rules,
+    )
+
+    initial_state = {
+        "messages": [HumanMessage(content=request.prompt)],
+        "workspace_id": request.workspace_id,
+    }
+
+    return StreamingResponse(
+        generate_agent_events(graph, initial_state, request.workspace_id),
+        media_type="text/event-stream",
     )
