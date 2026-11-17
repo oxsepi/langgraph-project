@@ -30,6 +30,13 @@ from langgraph_project.database.models.raw_payload import RawPayload
 
 from langgraph_project.database.models.measurement import Measurement
 
+from langgraph_project.database.models.agent_run import (
+    AgentRun,
+    AgentRunStep,
+)
+
+from langgraph_project.database.models.audit_event import AuditEvent
+
 
 __all__ = [
     "User",
@@ -47,4 +54,7 @@ __all__ = [
     "APIExecution",
     "RawPayload",
     "Measurement",
+    "AgentRun",
+    "AgentRunStep",
+    "AuditEvent",
 ]
