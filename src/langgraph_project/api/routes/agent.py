@@ -170,6 +170,8 @@ def generate_agent_events(
     """Yield Server-Sent Events (SSE) representing agent execution steps."""
     yield f"data: {json.dumps({'event': 'start', 'prompt': initial_state['messages'][0].content, 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
 
+    last_tools_results: list[dict[str, Any]] = []
+
     try:
         for chunk in graph.stream(initial_state, stream_mode="updates"):
             for node_name, node_update in chunk.items():
@@ -192,28 +194,56 @@ def generate_agent_events(
                                 }
                                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
+                elif node_name == "tools":
+                    last_tools_results = []
+                    messages = node_update.get("messages", [])
+                    for msg in messages:
+                        raw = getattr(msg, "content", "")
+                        parsed_output = raw
+                        if isinstance(raw, str):
+                            try:
+                                parsed_output = json.loads(raw)
+                            except Exception:
+                                parsed_output = raw
+                        last_tools_results.append({
+                            "tool_name": getattr(msg, "name", None),
+                            "output": parsed_output,
+                        })
+
                 elif node_name == "process_and_guard":
                     alerts = node_update.get("alerts", [])
                     has_crit = node_update.get("has_critical_violation", False)
-                    messages = node_update.get("messages", [])
-                    tool_output = None
-                    if messages:
-                        raw = messages[-1].content
-                        if isinstance(raw, str):
-                            try:
-                                tool_output = json.loads(raw)
-                            except Exception:
-                                tool_output = raw
-                        else:
-                            tool_output = raw
+                    enriched_msgs = node_update.get("messages", [])
 
-                    payload = {
-                        "event": "tool_result",
-                        "tool_output": tool_output,
-                        "alerts": alerts,
-                        "has_critical_violation": has_crit,
-                    }
-                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                    if last_tools_results:
+                        for t_res in last_tools_results:
+                            final_output = t_res["output"]
+                            payload = {
+                                "event": "tool_result",
+                                "tool_name": t_res.get("tool_name"),
+                                "tool_output": final_output,
+                                "alerts": alerts,
+                                "has_critical_violation": has_crit,
+                            }
+                            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                        last_tools_results = []
+                    elif enriched_msgs:
+                        for em in enriched_msgs:
+                            raw = getattr(em, "content", "")
+                            parsed = raw
+                            if isinstance(raw, str):
+                                try:
+                                    parsed = json.loads(raw)
+                                except Exception:
+                                    parsed = raw
+                            payload = {
+                                "event": "tool_result",
+                                "tool_name": getattr(em, "name", None),
+                                "tool_output": parsed,
+                                "alerts": alerts,
+                                "has_critical_violation": has_crit,
+                            }
+                            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
         yield f"data: {json.dumps({'event': 'completed', 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
