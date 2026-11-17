@@ -57,3 +57,6 @@ Desktop.ini
 /export_project.py
 /project_snapshot.txt
 /agentic_ai_project_brief.docx
+
+# Local testing and seeding scripts
+scripts/
