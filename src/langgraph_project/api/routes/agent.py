@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+from collections.abc import Generator, Sequence
+import json
+from typing import Any
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from sqlalchemy.orm import Session
+
+from langgraph_project.api.schemas import (
+    AgentAlert,
+    AgentQueryRequest,
+    AgentQueryResponse,
+    AgentStep,
+)
+from langgraph_project.application.agent_tools import load_workspace_tools
+from langgraph_project.application.api_execution_service import APIExecutionService
+from langgraph_project.database.connection import session_scope
+from langgraph_project.graph.builder import build_agent_graph
+from langgraph_project.graph.llm import get_local_chat_model
+from langgraph_project.processing.rule_engine import RuleDefinition
+
+router = APIRouter(prefix="/agent", tags=["Agent"])
+
+
+def get_db_session() -> Generator[Session, None, None]:
+    """Provide scoped database session."""
+    with session_scope() as session:
+        yield session
+
+
+def get_execution_service() -> APIExecutionService:
+    """Provide APIExecutionService instance."""
+    return APIExecutionService()
+
+
+def get_chat_model() -> Any:
+    """Provide active chat model (LM Studio by default)."""
+    return get_local_chat_model()
+
+
+def get_safety_rules() -> dict[str, Sequence[RuleDefinition]]:
+    """Provide active declarative safety rules."""
+    return {
+        "pressure_psi": [
+            RuleDefinition(
+                rule_id="p_crit",
+                operator=">",
+                threshold=4000.0,
+                severity="CRITICAL",
+                message="Downhole pressure exceeded safe 4000 PSI threshold!",
+            ),
+            RuleDefinition(
+                rule_id="p_warn",
+                operator=">",
+                threshold=3500.0,
+                severity="WARNING",
+                message="Downhole pressure elevated above 3500 PSI.",
+            ),
+        ]
+    }
+
+
+def _extract_steps_and_answer(messages: list[Any]) -> tuple[str, list[AgentStep]]:
+    """Parse LangGraph messages history into structured steps and final answer."""
+    steps: list[AgentStep] = []
+    final_answer = ""
+
+    for msg in messages:
+        if isinstance(msg, HumanMessage):
+            steps.append(AgentStep(step_type="human", content=str(msg.content)))
+        elif isinstance(msg, AIMessage):
+            if msg.tool_calls:
+                for tc in msg.tool_calls:
+                    steps.append(
+                        AgentStep(
+                            step_type="tool_call",
+                            tool_name=tc.get("name"),
+                            tool_args=tc.get("args"),
+                        )
+                    )
+            if msg.content:
+                content_str = str(msg.content)
+                steps.append(AgentStep(step_type="ai_thought", content=content_str))
+                final_answer = content_str
+        elif isinstance(msg, ToolMessage):
+            tool_out: Any = msg.content
+            if isinstance(tool_out, str):
+                try:
+                    tool_out = json.loads(tool_out)
+                except Exception:
+                    pass
+            steps.append(
+                AgentStep(
+                    step_type="tool_result",
+                    tool_name=getattr(msg, "name", None),
+                    tool_output=tool_out,
+                )
+            )
+
+    return final_answer, steps
+
+
+@router.post("/query", response_model=AgentQueryResponse)
+def execute_agent_query(
+    request: AgentQueryRequest,
+    session: Session = Depends(get_db_session),
+    execution_service: APIExecutionService = Depends(get_execution_service),
+    chat_model: Any = Depends(get_chat_model),
+    safety_rules: dict[str, Sequence[RuleDefinition]] = Depends(get_safety_rules),
+) -> AgentQueryResponse:
+    """Execute LangGraph agent workflow with dynamic workspace tools and declarative safety guards."""
+    try:
+        tools = load_workspace_tools(
+            session=session,
+            workspace_id=request.workspace_id,
+            execution_service=execution_service,
+        )
+
+        graph = build_agent_graph(
+            model=chat_model,
+            tools=tools,
+            rules_by_metric=safety_rules,
+        )
+
+        initial_state = {
+            "messages": [HumanMessage(content=request.prompt)],
+            "workspace_id": request.workspace_id,
+        }
+
+        final_state = graph.invoke(initial_state)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Agent graph execution failed: {exc}",
+        )
+
+    final_answer, steps = _extract_steps_and_answer(final_state.get("messages", []))
+
+    raw_alerts = final_state.get("alerts", [])
+    alerts = [
+        AgentAlert(
+            rule_id=a["rule_id"],
+            metric=a["metric"],
+            observed_value=a["observed_value"],
+            threshold=a["threshold"],
+            severity=a["severity"],
+            message=a["message"],
+        )
+        for a in raw_alerts
+    ]
+
+    return AgentQueryResponse(
+        answer=final_answer or "Agent completed reasoning without final text.",
+        workspace_id=request.workspace_id,
+        steps=steps,
+        alerts=alerts,
+        has_critical_violation=bool(final_state.get("has_critical_violation", False)),
+    )

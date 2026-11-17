@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from langgraph_project.api.routes import health
+from langgraph_project.api.routes import agent, health
 
 
 def create_app() -> FastAPI:
@@ -32,6 +32,7 @@ def create_app() -> FastAPI:
 
     # Register routers
     app.include_router(health.router, prefix="/api")
+    app.include_router(agent.router, prefix="/api")
 
     return app
 
