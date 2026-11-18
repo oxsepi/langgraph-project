@@ -1,0 +1,66 @@
+import { SafetyAlert } from "./rules";
+
+export interface AgentStep {
+  step_type: "human" | "ai_thought" | "tool_call" | "tool_result";
+  content?: string | null;
+  tool_name?: string | null;
+  tool_args?: Record<string, unknown> | null;
+  tool_output?: Record<string, unknown> | string | null;
+}
+
+export interface AgentQueryRequest {
+  prompt: string;
+  workspace_id: string;
+}
+
+export interface AgentQueryResponse {
+  answer: string;
+  workspace_id: string;
+  steps: AgentStep[];
+  alerts: SafetyAlert[];
+  has_critical_violation: boolean;
+}
+
+// Server-Sent Events (SSE) Stream Types
+export interface StartEvent {
+  event: "start";
+  prompt: string;
+  workspace_id: string;
+}
+
+export interface ToolCallEvent {
+  event: "tool_call";
+  tool: string;
+  args: Record<string, unknown>;
+}
+
+export interface ToolResultEvent {
+  event: "tool_result";
+  tool_name?: string | null;
+  tool_output: Record<string, unknown> | string | null;
+  alerts: SafetyAlert[];
+  has_critical_violation: boolean;
+}
+
+export interface AIMessageEvent {
+  event: "ai_message";
+  content: string;
+}
+
+export interface CompletedEvent {
+  event: "completed";
+  workspace_id: string;
+}
+
+export interface ErrorEvent {
+  event: "error";
+  message: string;
+}
+
+export type AgentStreamEvent =
+  | StartEvent
+  | ToolCallEvent
+  | ToolResultEvent
+  | AIMessageEvent
+  | CompletedEvent
+  | ErrorEvent;

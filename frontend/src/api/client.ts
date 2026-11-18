@@ -1,0 +1,55 @@
+import { HealthStatus, WorkspaceItem, EndpointItem } from "../types/workspace";
+import { SafetyRule } from "../types/rules";
+import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
+
+const BASE_URL = "/api";
+
+export class APIClientError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+    this.name = "APIClientError";
+  }
+}
+
+async function handleResponse<T>(response: Response): Promise<T> {
+  if (!response.ok) {
+    let errorDetail = response.statusText;
+    try {
+      const errJson = await response.json();
+      errorDetail = errJson.detail || errJson.message || errorDetail;
+    } catch {
+      // Non-JSON error body
+    }
+    throw new APIClientError(response.status, errorDetail);
+  }
+  return response.json();
+}
+
+export async function fetchHealth(): Promise<HealthStatus> {
+  const res = await fetch(`${BASE_URL}/health`);
+  return handleResponse<HealthStatus>(res);
+}
+
+export async function fetchWorkspaces(): Promise<WorkspaceItem[]> {
+  const res = await fetch(`${BASE_URL}/workspaces`);
+  return handleResponse<WorkspaceItem[]>(res);
+}
+
+export async function fetchWorkspaceEndpoints(workspaceId: string): Promise<EndpointItem[]> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/endpoints`);
+  return handleResponse<EndpointItem[]>(res);
+}
+
+export async function fetchSafetyRules(): Promise<SafetyRule[]> {
+  const res = await fetch(`${BASE_URL}/rules`);
+  return handleResponse<SafetyRule[]>(res);
+}
+
+export async function queryAgent(request: AgentQueryRequest): Promise<AgentQueryResponse> {
+  const res = await fetch(`${BASE_URL}/agent/query`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  return handleResponse<AgentQueryResponse>(res);
+}
