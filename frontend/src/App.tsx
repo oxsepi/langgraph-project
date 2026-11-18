@@ -1,67 +1,320 @@
-import { Terminal, Shield, Activity, Cpu } from "lucide-react";
+import { useState, useEffect, useCallback } from "react";
+import { Header } from "./components/layout/Header";
+import { Navbar, TabType } from "./components/layout/Navbar";
+import { HealthStatus, WorkspaceItem, EndpointItem } from "./types/workspace";
+import { SafetyRule } from "./types/rules";
+import {
+  fetchHealth,
+  fetchWorkspaces,
+  fetchWorkspaceEndpoints,
+  fetchSafetyRules,
+} from "./api/client";
+import { Terminal, Layers, ShieldCheck, Database, Info } from "lucide-react";
 
 export default function App(): JSX.Element {
+  const [activeTab, setActiveTab] = useState<TabType>("operation");
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [isRefreshingHealth, setIsRefreshingHealth] = useState(false);
+  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>("");
+  const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
+  const [safetyRules, setSafetyRules] = useState<SafetyRule[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Fetch telemetry and health
+  const refreshHealth = useCallback(async () => {
+    setIsRefreshingHealth(true);
+    try {
+      const data = await fetchHealth();
+      setHealth(data);
+    } catch (err) {
+      console.error("Health fetch error:", err);
+    } finally {
+      setIsRefreshingHealth(false);
+    }
+  }, []);
+
+  // Initial load
+  useEffect(() => {
+    let isMounted = true;
+
+    async function initializePlatform() {
+      setIsLoading(true);
+      try {
+        const [healthData, workspacesData, rulesData] = await Promise.all([
+          fetchHealth().catch(() => null),
+          fetchWorkspaces().catch(() => []),
+          fetchSafetyRules().catch(() => []),
+        ]);
+
+        if (!isMounted) return;
+
+        if (healthData) setHealth(healthData);
+        if (workspacesData && workspacesData.length > 0) {
+          setWorkspaces(workspacesData);
+          setSelectedWorkspaceId(workspacesData[0].id);
+        }
+        if (rulesData) setSafetyRules(rulesData);
+      } catch (error) {
+        console.error("Platform initialization failed:", error);
+      } finally {
+        if (isMounted) setIsLoading(false);
+      }
+    }
+
+    initializePlatform();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  // Fetch endpoints whenever workspace changes
+  useEffect(() => {
+    if (!selectedWorkspaceId) {
+      setEndpoints([]);
+      return;
+    }
+
+    let isMounted = true;
+    fetchWorkspaceEndpoints(selectedWorkspaceId)
+      .then((data) => {
+        if (isMounted) setEndpoints(data);
+      })
+      .catch((err) => {
+        console.error("Endpoints fetch failed:", err);
+        if (isMounted) setEndpoints([]);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [selectedWorkspaceId]);
+
+  const activeWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId);
+
   return (
-    <div className="min-h-screen bg-surface-base text-gray-100 flex flex-col">
-      {/* Top Bar */}
-      <header className="h-16 border-b border-surface-border px-6 flex items-center justify-between bg-surface-card/60 backdrop-blur-md">
-        <div className="flex items-center space-x-3">
-          <div className="w-8 h-8 rounded-lg bg-brand-600 flex items-center justify-center text-white shadow-lg shadow-brand-600/30">
-            <Cpu className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-base font-semibold text-white tracking-wide">
-              Agentic AI Operations Platform
-            </h1>
-            <p className="text-xs text-gray-400">
-              Multi-Source LangGraph Infrastructure
-            </p>
-          </div>
-        </div>
+    <div className="min-h-screen bg-surface-base text-gray-100 flex flex-col font-sans selection:bg-brand-600 selection:text-white">
+      {/* Platform Header */}
+      <Header
+        health={health}
+        workspaces={workspaces}
+        selectedWorkspaceId={selectedWorkspaceId}
+        onSelectWorkspace={setSelectedWorkspaceId}
+        onRefreshHealth={refreshHealth}
+        isRefreshingHealth={isRefreshingHealth}
+      />
 
-        <div className="flex items-center space-x-4 text-xs">
-          <div className="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-surface-card border border-surface-border text-gray-300">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span>FastAPI: Ready</span>
-          </div>
-          <div className="flex items-center space-x-2 px-3 py-1.5 rounded-full bg-surface-card border border-surface-border text-gray-300">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span>Qwen2.5-Coder: Local</span>
-          </div>
-        </div>
-      </header>
+      {/* Navigation Bar */}
+      <Navbar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        activeEndpointCount={endpoints.length}
+        activeRuleCount={safetyRules.length}
+      />
 
-      {/* Main Content Area */}
-      <main className="flex-1 p-8 max-w-7xl mx-auto w-full flex flex-col items-center justify-center text-center">
-        <div className="p-8 rounded-2xl bg-surface-card border border-surface-border max-w-xl w-full shadow-2xl">
-          <div className="w-12 h-12 mx-auto rounded-xl bg-brand-500/10 border border-brand-500/20 text-brand-500 flex items-center justify-center mb-4">
-            <Activity className="w-6 h-6" />
-          </div>
-          <h2 className="text-lg font-semibold text-white mb-2">
-            Foundation Ready (Task 4.1)
-          </h2>
-          <p className="text-sm text-gray-400 mb-6 leading-relaxed">
-            Vite, React 18, TypeScript, and TailwindCSS are properly configured.
-            Ready to integrate REST services and Server-Sent Events (SSE) stream.
-          </p>
-          <div className="grid grid-cols-2 gap-3 text-left">
-            <div className="p-3 rounded-lg bg-surface-base border border-surface-border">
-              <div className="flex items-center space-x-2 text-xs text-gray-300 mb-1">
-                <Terminal className="w-4 h-4 text-brand-500" />
-                <span className="font-medium">Streaming Engine</span>
-              </div>
-              <p className="text-xs text-gray-500">SSE /api/agent/stream</p>
-            </div>
-            <div className="p-3 rounded-lg bg-surface-base border border-surface-border">
-              <div className="flex items-center space-x-2 text-xs text-gray-300 mb-1">
-                <Shield className="w-4 h-4 text-emerald-400" />
-                <span className="font-medium">Data Guard</span>
-              </div>
-              <p className="text-xs text-gray-500">Audit & Rule Validation</p>
+      {/* Main Content Workspace Deck */}
+      <main className="flex-1 p-6 max-w-7xl mx-auto w-full flex flex-col">
+        {isLoading ? (
+          <div className="flex-1 flex items-center justify-center">
+            <div className="tactile-convex p-8 rounded-2xl flex items-center space-x-4 border border-surface-border">
+              <div className="w-5 h-5 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
+              <span className="text-sm font-mono text-gray-400">
+                Connecting to Agentic Gateway & Telemetry...
+              </span>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex-1 flex flex-col space-y-6">
+            {/* Mission Operations Deck */}
+            {activeTab === "operation" && (
+              <div className="flex-1 flex flex-col space-y-6">
+                {/* Tactical Status Banner */}
+                <div className="tactile-convex p-5 rounded-xl border border-surface-border flex items-center justify-between">
+                  <div className="flex items-center space-x-3">
+                    <div className="w-9 h-9 rounded-lg tactile-concave flex items-center justify-center text-brand-400 border border-brand-500/20">
+                      <Terminal className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-white font-mono tracking-wide">
+                        OPERATIONS MISSION DECK
+                      </h2>
+                      <p className="text-xs text-gray-400 font-mono">
+                        Active Workspace:{" "}
+                        <span className="text-brand-300 font-semibold">
+                          {activeWorkspace?.name || "None"}
+                        </span>{" "}
+                        • {endpoints.length} Dynamic Tools Mounted
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center space-x-3 text-xs font-mono">
+                    <span className="px-3 py-1 rounded-md tactile-concave-sm text-gray-400 border border-surface-border">
+                      Slug: {activeWorkspace?.slug || "N/A"}
+                    </span>
+                    <span className="px-3 py-1 rounded-md tactile-concave-sm text-emerald-400 border border-surface-border flex items-center space-x-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                      <span>GRAPH READY</span>
+                    </span>
+                  </div>
+                </div>
+
+                {/* Placeholder for Task 4.4 Operation Components */}
+                <div className="flex-1 tactile-concave rounded-xl border border-surface-border p-8 flex flex-col items-center justify-center text-center">
+                  <div className="w-12 h-12 rounded-xl tactile-convex flex items-center justify-center text-brand-400 border border-brand-500/30 mb-4">
+                    <Terminal className="w-6 h-6" />
+                  </div>
+                  <h3 className="text-base font-bold text-white mb-2 font-mono">
+                    Ready for Task 4.4: Operation Console & Live Stepper
+                  </h3>
+                  <p className="text-xs text-gray-400 max-w-lg mb-6 leading-relaxed font-mono">
+                    The App Shell, Navigation, and dynamic backend telemetry are active.
+                    Next step: Mounting the Live Execution Stepper, Prompt Console, and Safety Alert Banner.
+                  </p>
+                  <div className="grid grid-cols-3 gap-4 max-w-xl w-full text-left text-xs font-mono">
+                    <div className="p-3 rounded-lg tactile-convex-sm border border-surface-border">
+                      <p className="text-gray-400 font-semibold mb-1">Endpoints</p>
+                      <p className="text-white text-sm">{endpoints.length} Active</p>
+                    </div>
+                    <div className="p-3 rounded-lg tactile-convex-sm border border-surface-border">
+                      <p className="text-gray-400 font-semibold mb-1">Safety Rules</p>
+                      <p className="text-white text-sm">{safetyRules.length} Configured</p>
+                    </div>
+                    <div className="p-3 rounded-lg tactile-convex-sm border border-surface-border">
+                      <p className="text-gray-400 font-semibold mb-1">Model Link</p>
+                      <p className="text-emerald-400 text-sm">LM Studio (Local)</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* API Registry Deck */}
+            {activeTab === "registry" && (
+              <div className="flex-1 flex flex-col space-y-4">
+                <div className="tactile-convex p-5 rounded-xl border border-surface-border flex items-center justify-between">
+                  <div className="flex items-center space-x-3">
+                    <div className="w-9 h-9 rounded-lg tactile-concave flex items-center justify-center text-brand-400 border border-brand-500/20">
+                      <Layers className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-white font-mono tracking-wide">
+                        DYNAMIC API & TOOL REGISTRY
+                      </h2>
+                      <p className="text-xs text-gray-400 font-mono">
+                        Workspace: {activeWorkspace?.name}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  {endpoints.map((ep) => (
+                    <div
+                      key={ep.id}
+                      className="tactile-convex p-5 rounded-xl border border-surface-border flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-xs font-mono px-2 py-0.5 rounded bg-brand-500/10 text-brand-400 border border-brand-500/20 font-bold">
+                            {ep.http_method}
+                          </span>
+                          <span className="text-xs font-mono text-emerald-400 flex items-center space-x-1">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                            <span>Enabled</span>
+                          </span>
+                        </div>
+                        <h4 className="text-sm font-semibold text-white font-mono mb-1">
+                          {ep.name}
+                        </h4>
+                        <p className="text-xs text-gray-400 font-mono mb-3">
+                          {ep.description || "No description provided"}
+                        </p>
+                      </div>
+                      <div className="pt-3 border-t border-surface-border/50 flex items-center justify-between text-xs font-mono text-gray-500">
+                        <span className="truncate max-w-[200px]">{ep.path}</span>
+                        <span className="text-brand-400">{ep.operation_key}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Safety & Governance Deck */}
+            {activeTab === "audit" && (
+              <div className="flex-1 flex flex-col space-y-4">
+                <div className="tactile-convex p-5 rounded-xl border border-surface-border flex items-center justify-between">
+                  <div className="flex items-center space-x-3">
+                    <div className="w-9 h-9 rounded-lg tactile-concave flex items-center justify-center text-emerald-400 border border-emerald-500/20">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-white font-mono tracking-wide">
+                        SAFETY RULES & AUDIT GOVERNANCE
+                      </h2>
+                      <p className="text-xs text-gray-400 font-mono">
+                        Declarative Guard Policies & Critical Anomaly Bounds
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  {safetyRules.map((rule) => (
+                    <div
+                      key={rule.rule_id}
+                      className="tactile-convex p-5 rounded-xl border border-surface-border"
+                    >
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-xs font-mono font-bold text-brand-300">
+                          {rule.rule_id}
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
+                            rule.severity === "CRITICAL"
+                              ? "bg-red-500/10 text-red-400 border border-red-500/30 glow-red"
+                              : "bg-amber-500/10 text-amber-400 border border-amber-500/30"
+                          }`}
+                        >
+                          {rule.severity}
+                        </span>
+                      </div>
+                      <p className="text-xs font-mono text-gray-300 mb-3">{rule.message}</p>
+                      <div className="p-2 rounded bg-surface-base border border-surface-border text-xs font-mono text-gray-400 flex items-center justify-between">
+                        <span>Metric: {rule.metric}</span>
+                        <span>
+                          {rule.operator} {String(rule.threshold)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </main>
+
+      {/* Tactical Status Footer */}
+      <footer className="h-10 border-t border-surface-border px-6 flex items-center justify-between text-[11px] font-mono text-gray-500 bg-surface-base">
+        <div className="flex items-center space-x-4">
+          <div className="flex items-center space-x-1.5">
+            <Database className="w-3.5 h-3.5 text-gray-400" />
+            <span>DB: langgraph_migration_db</span>
+          </div>
+          <span>•</span>
+          <div className="flex items-center space-x-1.5">
+            <Info className="w-3.5 h-3.5 text-gray-400" />
+            <span>Workspace ID: {selectedWorkspaceId || "None"}</span>
+          </div>
+        </div>
+        <div className="flex items-center space-x-2">
+          <span>LANGGRAPH REACTIVE SUPERVISOR</span>
+          <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+        </div>
+      </footer>
     </div>
   );
 }
