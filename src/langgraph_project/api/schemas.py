@@ -85,3 +85,29 @@ class RuleItemResponse(BaseModel):
     threshold: Any
     severity: str
     message: str
+
+
+class AuditEventItemResponse(BaseModel):
+    """Immutable audit trail event response."""
+    id: uuid.UUID
+    workspace_id: uuid.UUID | None = None
+    actor_type: str
+    event_category: str
+    severity: str
+    action: str
+    details: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class AgentRunItemResponse(BaseModel):
+    """Agent execution run record response."""
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    prompt: str
+    status: str
+    total_steps: int
+    latency_ms: float | None = None
+    token_usage: dict[str, Any] = Field(default_factory=dict)
+    final_response: str | None = None
+    created_at: str
+

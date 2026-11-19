@@ -10,13 +10,14 @@ import {
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
 import { EndpointCard } from "./components/registry/EndpointCard";
 import { AddEndpointModal } from "./components/registry/AddEndpointModal";
+import { AuditTable } from "./components/audit/AuditTable";
 import {
   HealthStatus,
   WorkspaceItem,
   EndpointItem,
   CreateEndpointPayload,
 } from "./types/workspace";
-import { SafetyRule, SafetyAlert } from "./types/rules";
+import { SafetyRule, SafetyAlert, AuditEventItem, AgentRunItem } from "./types/rules";
 import { AgentStreamEvent } from "./types/agent";
 import {
   fetchHealth,
@@ -24,6 +25,8 @@ import {
   fetchWorkspaceEndpoints,
   fetchSafetyRules,
   createWorkspaceEndpoint,
+  fetchAuditEvents,
+  fetchAgentRuns,
 } from "./api/client";
 import { streamAgentQuery } from "./api/stream";
 import { Terminal, Layers, ShieldCheck, Database, Info, Plus } from "lucide-react";
@@ -36,8 +39,28 @@ export default function App(): JSX.Element {
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>("");
   const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
   const [safetyRules, setSafetyRules] = useState<SafetyRule[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
+  const [agentRuns, setAgentRuns] = useState<AgentRunItem[]>([]);
+  const [isRefreshingAudit, setIsRefreshingAudit] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+
+  // Load audit trail events and runs
+  const loadAuditData = useCallback(async () => {
+    setIsRefreshingAudit(true);
+    try {
+      const [eventsData, runsData] = await Promise.all([
+        fetchAuditEvents().catch(() => []),
+        fetchAgentRuns().catch(() => []),
+      ]);
+      setAuditEvents(eventsData);
+      setAgentRuns(runsData);
+    } catch (err) {
+      console.error("Audit data fetch failed:", err);
+    } finally {
+      setIsRefreshingAudit(false);
+    }
+  }, []);
 
   // Operational State for Mission Deck
   const [prompt, setPrompt] = useState(
@@ -85,6 +108,7 @@ export default function App(): JSX.Element {
           setSelectedWorkspaceId(workspacesData[0].id);
         }
         if (rulesData) setSafetyRules(rulesData);
+        loadAuditData();
       } catch (error) {
         console.error("Platform initialization failed:", error);
       } finally {
@@ -97,7 +121,15 @@ export default function App(): JSX.Element {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [loadAuditData]);
+
+  // Fetch audit data on tab switch
+  useEffect(() => {
+    if (activeTab === "audit") {
+      loadAuditData();
+    }
+  }, [activeTab, loadAuditData]);
+
 
   // Fetch endpoints whenever workspace changes
   useEffect(() => {
@@ -430,52 +462,76 @@ export default function App(): JSX.Element {
 
             {/* Safety & Governance Deck */}
             {activeTab === "audit" && (
-              <div className="flex-1 flex flex-col space-y-4">
+              <div className="flex-1 flex flex-col space-y-6">
+                {/* Header Banner */}
                 <div className="tactile-convex p-5 rounded-xl border border-surface-border flex items-center justify-between">
                   <div className="flex items-center space-x-3">
                     <div className="w-9 h-9 rounded-lg tactile-concave flex items-center justify-center text-emerald-400 border border-emerald-500/20">
                       <ShieldCheck className="w-5 h-5" />
                     </div>
                     <div>
-                      <h2 className="text-sm font-bold text-white font-mono tracking-wide">
+                      <h2 className="text-sm font-bold text-white font-mono tracking-wide uppercase">
                         SAFETY RULES & AUDIT GOVERNANCE
                       </h2>
                       <p className="text-xs text-gray-400 font-mono">
-                        Declarative Guard Policies & Critical Anomaly Bounds
+                        Declarative Guard Policies & Permanent PostgreSQL Audit Trail
                       </p>
                     </div>
                   </div>
+
+                  <span className="text-xs font-mono px-3 py-1 rounded-md tactile-concave-sm text-gray-400 border border-surface-border">
+                    {safetyRules.length} Active Rules • {auditEvents.length} Logged Events
+                  </span>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {safetyRules.map((rule) => (
-                    <div
-                      key={rule.rule_id}
-                      className="tactile-convex p-5 rounded-xl border border-surface-border"
-                    >
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-xs font-mono font-bold text-brand-300">
-                          {rule.rule_id}
-                        </span>
-                        <span
-                          className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
-                            rule.severity === "CRITICAL"
-                              ? "bg-red-500/10 text-red-400 border border-red-500/30 glow-red"
-                              : "bg-amber-500/10 text-amber-400 border border-amber-500/30"
-                          }`}
-                        >
-                          {rule.severity}
-                        </span>
+                {/* Declarative Rules Grid */}
+                <div>
+                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider font-mono mb-3">
+                    Active Declarative Data Guard Rules
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {safetyRules.map((rule) => (
+                      <div
+                        key={rule.rule_id}
+                        className="tactile-convex p-4 rounded-xl border border-surface-border"
+                      >
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-xs font-mono font-bold text-brand-300">
+                            {rule.rule_id}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
+                              rule.severity === "CRITICAL"
+                                ? "bg-red-500/10 text-red-400 border border-red-500/30 glow-red"
+                                : "bg-amber-500/10 text-amber-400 border border-amber-500/30"
+                            }`}
+                          >
+                            {rule.severity}
+                          </span>
+                        </div>
+                        <p className="text-xs font-mono text-gray-300 mb-2">{rule.message}</p>
+                        <div className="p-2 rounded bg-surface-base border border-surface-border text-[11px] font-mono text-gray-400 flex items-center justify-between">
+                          <span>Metric: {rule.metric}</span>
+                          <span>
+                            Condition: {rule.operator} {String(rule.threshold)}
+                          </span>
+                        </div>
                       </div>
-                      <p className="text-xs font-mono text-gray-300 mb-3">{rule.message}</p>
-                      <div className="p-2 rounded bg-surface-base border border-surface-border text-xs font-mono text-gray-400 flex items-center justify-between">
-                        <span>Metric: {rule.metric}</span>
-                        <span>
-                          {rule.operator} {String(rule.threshold)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+                </div>
+
+                {/* Audit & Runs Observability Table */}
+                <div>
+                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider font-mono mb-3">
+                    Observability & Immutable Logs
+                  </h3>
+                  <AuditTable
+                    auditEvents={auditEvents}
+                    agentRuns={agentRuns}
+                    onRefresh={loadAuditData}
+                    isRefreshing={isRefreshingAudit}
+                  />
                 </div>
               </div>
             )}

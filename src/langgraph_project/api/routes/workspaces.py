@@ -10,16 +10,20 @@ from sqlalchemy.orm import Session
 
 from langgraph_project.api.routes.agent import get_db_session, get_safety_rules
 from langgraph_project.api.schemas import (
+    AgentRunItemResponse,
+    AuditEventItemResponse,
     CreateEndpointRequest,
     EndpointItemResponse,
     RuleItemResponse,
     WorkspaceItemResponse,
 )
+from langgraph_project.database.models.agent_run import AgentRun
 from langgraph_project.database.models.api_endpoint import (
     APIEndpoint,
     APIEndpointVersion,
 )
 from langgraph_project.database.models.api_source import APISource
+from langgraph_project.database.models.audit_event import AuditEvent
 from langgraph_project.database.models.workspace import Workspace
 from langgraph_project.database.repositories.endpoint_repository import EndpointRepository
 from langgraph_project.processing.rule_engine import RuleDefinition
@@ -180,3 +184,52 @@ def list_safety_rules(
                 )
             )
     return rule_items
+
+
+@router.get("/audit-events", response_model=list[AuditEventItemResponse])
+def list_audit_events(
+    severity: str | None = None,
+    session: Session = Depends(get_db_session),
+) -> list[AuditEventItemResponse]:
+    """Retrieve immutable security audit trail events."""
+    statement = select(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(50)
+    if severity:
+        statement = select(AuditEvent).where(AuditEvent.severity == severity.upper()).order_by(AuditEvent.created_at.desc()).limit(50)
+    events = session.scalars(statement).all()
+    return [
+        AuditEventItemResponse(
+            id=e.id,
+            workspace_id=e.workspace_id,
+            actor_type=e.actor_type,
+            event_category=e.event_category,
+            severity=e.severity,
+            action=e.action,
+            details=e.details or {},
+            created_at=e.created_at.isoformat() if e.created_at else "",
+        )
+        for e in events
+    ]
+
+
+@router.get("/agent-runs", response_model=list[AgentRunItemResponse])
+def list_agent_runs(
+    session: Session = Depends(get_db_session),
+) -> list[AgentRunItemResponse]:
+    """Retrieve execution history of previous agent sessions."""
+    statement = select(AgentRun).order_by(AgentRun.started_at.desc()).limit(30)
+    runs = session.scalars(statement).all()
+    return [
+        AgentRunItemResponse(
+            id=r.id,
+            workspace_id=r.workspace_id,
+            prompt=r.prompt,
+            status=r.status,
+            total_steps=r.total_steps,
+            latency_ms=r.latency_ms,
+            token_usage=r.token_usage or {},
+            final_response=r.final_response,
+            created_at=r.created_at.isoformat() if r.created_at else "",
+        )
+        for r in runs
+    ]
+

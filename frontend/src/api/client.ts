@@ -4,7 +4,7 @@ import {
   EndpointItem,
   CreateEndpointPayload,
 } from "../types/workspace";
-import { SafetyRule } from "../types/rules";
+import { SafetyRule, AuditEventItem, AgentRunItem } from "../types/rules";
 import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
 
 const BASE_URL = "/api";
@@ -70,4 +70,18 @@ export async function createWorkspaceEndpoint(
   });
   return handleResponse<EndpointItem>(res);
 }
+
+export async function fetchAuditEvents(severity?: string): Promise<AuditEventItem[]> {
+  const url = severity
+    ? `${BASE_URL}/audit-events?severity=${encodeURIComponent(severity)}`
+    : `${BASE_URL}/audit-events`;
+  const res = await fetch(url);
+  return handleResponse<AuditEventItem[]>(res);
+}
+
+export async function fetchAgentRuns(): Promise<AgentRunItem[]> {
+  const res = await fetch(`${BASE_URL}/agent-runs`);
+  return handleResponse<AgentRunItem[]>(res);
+}
+
 
