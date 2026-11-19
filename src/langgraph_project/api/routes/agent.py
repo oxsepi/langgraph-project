@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator, Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import json
 import time
 from typing import Any
@@ -51,6 +51,10 @@ def save_agent_run_and_audit(
                 if error_message
                 else ("blocked_by_guard" if has_critical else "completed")
             )
+            now = datetime.now(timezone.utc)
+            duration = latency_ms if (latency_ms is not None and latency_ms > 0) else 100.0
+            started = now - timedelta(milliseconds=duration)
+
             run = AgentRun(
                 id=run_id,
                 workspace_id=workspace_id,
@@ -60,7 +64,8 @@ def save_agent_run_and_audit(
                 final_response=final_response,
                 latency_ms=latency_ms,
                 error_message=error_message,
-                completed_at=datetime.now(timezone.utc),
+                started_at=started,
+                completed_at=now,
             )
             session.add(run)
             session.flush()

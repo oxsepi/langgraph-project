@@ -17,6 +17,7 @@ from langgraph_project.api.schemas import (
     AuditEventItemResponse,
     CreateAPISourceRequest,
     CreateEndpointRequest,
+    UpdateEndpointRequest,
     EndpointItemResponse,
     RuleInput,
     RuleItemResponse,
@@ -589,6 +590,84 @@ def delete_endpoint(
     session.delete(endpoint)
     session.commit()
     return {"status": "deleted", "endpoint_id": str(endpoint_id), "name": endpoint.name}
+
+
+@router.put(
+    "/endpoints/{endpoint_id}",
+    response_model=EndpointItemResponse,
+    status_code=status.HTTP_200_OK,
+)
+def update_endpoint(
+    endpoint_id: uuid.UUID,
+    payload: UpdateEndpointRequest,
+    session: Session = Depends(get_db_session),
+) -> EndpointItemResponse:
+    """Update an existing API endpoint, its active version path/method, and parameters."""
+    endpoint = session.scalars(select(APIEndpoint).where(APIEndpoint.id == endpoint_id)).first()
+    if not endpoint:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Endpoint '{endpoint_id}' not found.",
+        )
+
+    if payload.name is not None:
+        endpoint.name = payload.name.strip()
+    if payload.operation_key is not None:
+        endpoint.operation_key = payload.operation_key.strip()
+    if payload.description is not None:
+        endpoint.description = payload.description.strip()
+    if payload.is_enabled is not None:
+        endpoint.is_enabled = payload.is_enabled
+
+    repo = EndpointRepository(session)
+    active_version = repo.get_active_version(endpoint.id)
+    if active_version:
+        if payload.http_method is not None:
+            m = payload.http_method.upper().strip()
+            if m in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                active_version.http_method = m
+        if payload.path is not None:
+            p = payload.path.strip()
+            active_version.path = p if p.startswith("/") else f"/{p}"
+
+        if payload.parameters is not None:
+            session.query(APIParameter).filter(APIParameter.endpoint_version_id == active_version.id).delete()
+            for param in payload.parameters:
+                p_rec = APIParameter(
+                    id=uuid.uuid4(),
+                    endpoint_version_id=active_version.id,
+                    name=param.name.strip(),
+                    location=param.location,
+                    data_type=param.data_type,
+                    is_required=param.is_required,
+                    default_value=param.default_value,
+                    description=param.description,
+                )
+                session.add(p_rec)
+
+    # Record Audit Event
+    audit = AuditEvent(
+        id=uuid.uuid4(),
+        workspace_id=endpoint.api_source.workspace_id if endpoint.api_source else None,
+        actor_type="user",
+        event_category="api_registry",
+        severity="INFO",
+        action="update_endpoint",
+        details={"endpoint_id": str(endpoint_id), "name": endpoint.name, "operation_key": endpoint.operation_key},
+    )
+    session.add(audit)
+    session.commit()
+
+    return EndpointItemResponse(
+        id=endpoint.id,
+        api_source_id=endpoint.api_source_id,
+        operation_key=endpoint.operation_key,
+        name=endpoint.name,
+        description=endpoint.description,
+        http_method=active_version.http_method if active_version else "GET",
+        path=active_version.path if active_version else "/",
+        is_enabled=endpoint.is_enabled,
+    )
 
 
 

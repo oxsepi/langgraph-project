@@ -10,6 +10,7 @@ import {
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
 import { EndpointCard } from "./components/registry/EndpointCard";
 import { AddEndpointModal } from "./components/registry/AddEndpointModal";
+import { EditEndpointModal } from "./components/registry/EditEndpointModal";
 import { APISourceCard } from "./components/registry/APISourceCard";
 import { RegisterSourceModal } from "./components/registry/RegisterSourceModal";
 import { AuditTable } from "./components/audit/AuditTable";
@@ -33,6 +34,8 @@ import {
   createSourceEndpoint,
   createWorkspaceSource,
   deleteAPISource,
+  deleteEndpoint,
+  updateEndpoint,
   fetchAuditEvents,
   fetchAgentRuns,
 } from "./api/client";
@@ -55,6 +58,8 @@ export default function App(): JSX.Element {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [targetAddEndpointSource, setTargetAddEndpointSource] = useState<APISourceItem | null>(null);
   const [isRegisterSourceModalOpen, setIsRegisterSourceModalOpen] = useState(false);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editingEndpoint, setEditingEndpoint] = useState<EndpointItem | null>(null);
 
   // Load API Sources
   const loadSourcesData = useCallback(async (wsId: string) => {
@@ -318,6 +323,7 @@ export default function App(): JSX.Element {
           onFinish: () => {
             setIsStreaming(false);
             refreshHealth();
+            loadAuditData();
           },
         },
         controller.signal
@@ -347,6 +353,34 @@ export default function App(): JSX.Element {
     setEndpoints((prev) => [...prev, newEp]);
     await loadSourcesData(selectedWorkspaceId);
     await loadAuditData();
+  };
+
+  const handleOpenEditEndpoint = (endpoint: EndpointItem) => {
+    setEditingEndpoint(endpoint);
+    setIsEditModalOpen(true);
+  };
+
+  const handleUpdateEndpoint = async (
+    endpointId: string,
+    payload: Partial<CreateEndpointPayload>
+  ) => {
+    if (!selectedWorkspaceId) return;
+    await updateEndpoint(endpointId, payload);
+    await Promise.all([
+      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+      loadSourcesData(selectedWorkspaceId),
+      loadAuditData(),
+    ]);
+  };
+
+  const handleDeleteEndpoint = async (endpoint: EndpointItem) => {
+    if (!selectedWorkspaceId) return;
+    await deleteEndpoint(endpoint.id);
+    await Promise.all([
+      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+      loadSourcesData(selectedWorkspaceId),
+      loadAuditData(),
+    ]);
   };
 
   const handleDeleteSource = async (source: APISourceItem) => {
@@ -541,6 +575,8 @@ export default function App(): JSX.Element {
                           endpoints={endpoints}
                           onAddEndpointClick={handleOpenAddEndpoint}
                           onDeleteClick={handleDeleteSource}
+                          onEditEndpoint={handleOpenEditEndpoint}
+                          onDeleteEndpoint={handleDeleteEndpoint}
                         />
                       ))}
                     </div>
@@ -571,7 +607,12 @@ export default function App(): JSX.Element {
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       {endpoints.map((ep) => (
-                        <EndpointCard key={ep.id} endpoint={ep} />
+                        <EndpointCard
+                          key={ep.id}
+                          endpoint={ep}
+                          onEdit={handleOpenEditEndpoint}
+                          onDelete={handleDeleteEndpoint}
+                        />
                       ))}
                     </div>
                   )}
@@ -588,6 +629,17 @@ export default function App(): JSX.Element {
                   workspaceName={activeWorkspace?.name || "Workspace"}
                   targetSource={targetAddEndpointSource}
                   sources={apiSources}
+                />
+
+                <EditEndpointModal
+                  isOpen={isEditModalOpen}
+                  onClose={() => {
+                    setIsEditModalOpen(false);
+                    setEditingEndpoint(null);
+                  }}
+                  endpoint={editingEndpoint}
+                  onSubmit={handleUpdateEndpoint}
+                  workspaceName={activeWorkspace?.name || "Workspace"}
                 />
 
                 <RegisterSourceModal

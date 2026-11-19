@@ -78,6 +78,17 @@ class CreateEndpointRequest(BaseModel):
     parameters: list[ParameterInput] = Field(default_factory=list)
 
 
+class UpdateEndpointRequest(BaseModel):
+    """Payload to update an existing dynamic endpoint."""
+    name: str | None = None
+    operation_key: str | None = None
+    description: str | None = None
+    http_method: str | None = None
+    path: str | None = None
+    is_enabled: bool | None = None
+    parameters: list[ParameterInput] | None = None
+
+
 class AuthConfigInput(BaseModel):
     """Authentication configuration for registering an API Source."""
     auth_type: Literal["none", "api_key", "bearer"] = "none"

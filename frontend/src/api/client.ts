@@ -142,4 +142,17 @@ export async function deleteEndpoint(endpointId: string): Promise<{ status: stri
   return handleResponse<{ status: string; endpoint_id: string; name: string }>(res);
 }
 
+export async function updateEndpoint(
+  endpointId: string,
+  payload: Partial<CreateEndpointPayload>
+): Promise<EndpointItem> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<EndpointItem>(res);
+}
+
+
 

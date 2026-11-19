@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Server, Key, ShieldCheck, Globe, Layers, Lock, Plus, Trash2, AlertTriangle, Loader2 } from "lucide-react";
+import { Server, Key, ShieldCheck, Globe, Layers, Lock, Plus, Trash2, Pencil, AlertTriangle, Loader2 } from "lucide-react";
 import { APISourceItem, EndpointItem } from "../../types/workspace";
 
 interface APISourceCardProps {
@@ -7,6 +7,8 @@ interface APISourceCardProps {
   endpoints: EndpointItem[];
   onAddEndpointClick?: (source: APISourceItem) => void;
   onDeleteClick?: (source: APISourceItem) => Promise<void>;
+  onEditEndpoint?: (endpoint: EndpointItem) => void;
+  onDeleteEndpoint?: (endpoint: EndpointItem) => void;
 }
 
 export const APISourceCard: React.FC<APISourceCardProps> = ({
@@ -14,6 +16,8 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
   endpoints,
   onAddEndpointClick,
   onDeleteClick,
+  onEditEndpoint,
+  onDeleteEndpoint,
 }) => {
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -175,7 +179,7 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
               >
                 <div className="flex items-center space-x-2 truncate">
                   <span
-                    className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded uppercase ${
+                    className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded uppercase shrink-0 ${
                       ep.http_method === "GET"
                         ? "bg-emerald-500/20 text-emerald-400"
                         : ep.http_method === "POST"
@@ -194,7 +198,29 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
                     </p>
                   </div>
                 </div>
-                <div className="w-1.5 h-1.5 rounded-full bg-brand-500/60 ml-2" />
+                <div className="flex items-center space-x-1 ml-2 shrink-0">
+                  {onEditEndpoint && (
+                    <button
+                      type="button"
+                      onClick={() => onEditEndpoint(ep)}
+                      className="p-1 rounded hover:bg-surface-subtle text-gray-400 hover:text-amber-400 transition-colors"
+                      title="Edit Endpoint"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                  )}
+                  {onDeleteEndpoint && (
+                    <button
+                      type="button"
+                      onClick={() => onDeleteEndpoint(ep)}
+                      className="p-1 rounded hover:bg-red-500/10 text-gray-500 hover:text-red-400 transition-colors"
+                      title="Delete Endpoint"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                  <div className="w-1.5 h-1.5 rounded-full bg-brand-500/60 ml-1" />
+                </div>
               </div>
             ))}
           </div>
