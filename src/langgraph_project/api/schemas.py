@@ -67,6 +67,16 @@ class EndpointItemResponse(BaseModel):
     is_enabled: bool = True
 
 
+class CreateEndpointRequest(BaseModel):
+    """Payload to register a new dynamic endpoint in a workspace."""
+    operation_key: str = Field(..., min_length=2, max_length=100)
+    name: str = Field(..., min_length=2, max_length=150)
+    description: str | None = None
+    http_method: str = Field(default="GET")
+    path: str = Field(default="/")
+
+
+
 class RuleItemResponse(BaseModel):
     """Declarative safety rule definition for front-end display."""
     rule_id: str

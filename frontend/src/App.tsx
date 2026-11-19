@@ -8,7 +8,14 @@ import {
   ExecutionTraceStep,
 } from "./components/operation/LiveExecutionStepper";
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
-import { HealthStatus, WorkspaceItem, EndpointItem } from "./types/workspace";
+import { EndpointCard } from "./components/registry/EndpointCard";
+import { AddEndpointModal } from "./components/registry/AddEndpointModal";
+import {
+  HealthStatus,
+  WorkspaceItem,
+  EndpointItem,
+  CreateEndpointPayload,
+} from "./types/workspace";
 import { SafetyRule, SafetyAlert } from "./types/rules";
 import { AgentStreamEvent } from "./types/agent";
 import {
@@ -16,9 +23,10 @@ import {
   fetchWorkspaces,
   fetchWorkspaceEndpoints,
   fetchSafetyRules,
+  createWorkspaceEndpoint,
 } from "./api/client";
 import { streamAgentQuery } from "./api/stream";
-import { Terminal, Layers, ShieldCheck, Database, Info } from "lucide-react";
+import { Terminal, Layers, ShieldCheck, Database, Info, Plus } from "lucide-react";
 
 export default function App(): JSX.Element {
   const [activeTab, setActiveTab] = useState<TabType>("operation");
@@ -29,6 +37,7 @@ export default function App(): JSX.Element {
   const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
   const [safetyRules, setSafetyRules] = useState<SafetyRule[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
   // Operational State for Mission Deck
   const [prompt, setPrompt] = useState(
@@ -257,6 +266,12 @@ export default function App(): JSX.Element {
     setIsStreaming(false);
   };
 
+  const handleCreateEndpoint = async (payload: CreateEndpointPayload) => {
+    if (!selectedWorkspaceId) return;
+    const newEp = await createWorkspaceEndpoint(selectedWorkspaceId, payload);
+    setEndpoints((prev) => [...prev, newEp]);
+  };
+
   const activeWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId);
 
   return (
@@ -370,42 +385,46 @@ export default function App(): JSX.Element {
                         DYNAMIC API & TOOL REGISTRY
                       </h2>
                       <p className="text-xs text-gray-400 font-mono">
-                        Workspace: {activeWorkspace?.name}
+                        Workspace: <span className="text-brand-300 font-semibold">{activeWorkspace?.name}</span> • {endpoints.length} Registered Endpoints
                       </p>
                     </div>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsAddModalOpen(true)}
+                    className="tactile-btn flex items-center space-x-2 px-4 py-2 rounded-lg text-xs font-mono font-bold text-brand-300 border border-brand-500/40 hover:text-white cursor-pointer transition-all"
+                  >
+                    <Plus className="w-4 h-4 text-brand-400" />
+                    <span>REGISTER TOOL</span>
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {endpoints.map((ep) => (
-                    <div
-                      key={ep.id}
-                      className="tactile-convex p-5 rounded-xl border border-surface-border flex flex-col justify-between"
+                {endpoints.length === 0 ? (
+                  <div className="tactile-concave rounded-xl border border-surface-border p-8 flex flex-col items-center justify-center text-center text-gray-500 font-mono">
+                    <p className="text-xs mb-2">No API endpoints registered in this workspace yet.</p>
+                    <button
+                      type="button"
+                      onClick={() => setIsAddModalOpen(true)}
+                      className="tactile-btn px-4 py-1.5 rounded-lg text-xs text-brand-400 border border-surface-border"
                     >
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-xs font-mono px-2 py-0.5 rounded bg-brand-500/10 text-brand-400 border border-brand-500/20 font-bold">
-                            {ep.http_method}
-                          </span>
-                          <span className="text-xs font-mono text-emerald-400 flex items-center space-x-1">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                            <span>Enabled</span>
-                          </span>
-                        </div>
-                        <h4 className="text-sm font-semibold text-white font-mono mb-1">
-                          {ep.name}
-                        </h4>
-                        <p className="text-xs text-gray-400 font-mono mb-3">
-                          {ep.description || "No description provided"}
-                        </p>
-                      </div>
-                      <div className="pt-3 border-t border-surface-border/50 flex items-center justify-between text-xs font-mono text-gray-500">
-                        <span className="truncate max-w-[200px]">{ep.path}</span>
-                        <span className="text-brand-400">{ep.operation_key}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                      Add First Endpoint
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {endpoints.map((ep) => (
+                      <EndpointCard key={ep.id} endpoint={ep} />
+                    ))}
+                  </div>
+                )}
+
+                <AddEndpointModal
+                  isOpen={isAddModalOpen}
+                  onClose={() => setIsAddModalOpen(false)}
+                  onSubmit={handleCreateEndpoint}
+                  workspaceName={activeWorkspace?.name || "Workspace"}
+                />
               </div>
             )}
 

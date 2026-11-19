@@ -1,4 +1,9 @@
-import { HealthStatus, WorkspaceItem, EndpointItem } from "../types/workspace";
+import {
+  HealthStatus,
+  WorkspaceItem,
+  EndpointItem,
+  CreateEndpointPayload,
+} from "../types/workspace";
 import { SafetyRule } from "../types/rules";
 import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
 
@@ -53,3 +58,16 @@ export async function queryAgent(request: AgentQueryRequest): Promise<AgentQuery
   });
   return handleResponse<AgentQueryResponse>(res);
 }
+
+export async function createWorkspaceEndpoint(
+  workspaceId: string,
+  payload: CreateEndpointPayload
+): Promise<EndpointItem> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/endpoints`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<EndpointItem>(res);
+}
+

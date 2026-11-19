@@ -10,10 +10,16 @@ from sqlalchemy.orm import Session
 
 from langgraph_project.api.routes.agent import get_db_session, get_safety_rules
 from langgraph_project.api.schemas import (
+    CreateEndpointRequest,
     EndpointItemResponse,
     RuleItemResponse,
     WorkspaceItemResponse,
 )
+from langgraph_project.database.models.api_endpoint import (
+    APIEndpoint,
+    APIEndpointVersion,
+)
+from langgraph_project.database.models.api_source import APISource
 from langgraph_project.database.models.workspace import Workspace
 from langgraph_project.database.repositories.endpoint_repository import EndpointRepository
 from langgraph_project.processing.rule_engine import RuleDefinition
@@ -73,6 +79,86 @@ def list_workspace_endpoints(
             )
         )
     return results
+
+
+@router.post(
+    "/workspaces/{workspace_id}/endpoints",
+    response_model=EndpointItemResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_workspace_endpoint(
+    workspace_id: uuid.UUID,
+    payload: CreateEndpointRequest,
+    session: Session = Depends(get_db_session),
+) -> EndpointItemResponse:
+    """Register a new API endpoint dynamically within the specified workspace."""
+    workspace = session.scalars(
+        select(Workspace).where(Workspace.id == workspace_id)
+    ).first()
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{workspace_id}' not found.",
+        )
+
+    # 1. Use existing API source or create default for workspace
+    source = session.scalars(
+        select(APISource).where(APISource.workspace_id == workspace_id)
+    ).first()
+    if not source:
+        source = APISource(
+            id=uuid.uuid4(),
+            workspace_id=workspace_id,
+            name="workspace-custom-apis",
+            description="Dynamically registered APIs for this workspace.",
+            base_url="https://api.example.com",
+            status="active",
+            created_by=workspace.created_by,
+        )
+        session.add(source)
+        session.flush()
+
+    # 2. Create endpoint
+    ep_id = uuid.uuid4()
+    endpoint = APIEndpoint(
+        id=ep_id,
+        api_source_id=source.id,
+        operation_key=payload.operation_key,
+        name=payload.name,
+        description=payload.description,
+        is_enabled=True,
+    )
+    session.add(endpoint)
+    session.flush()
+
+    # 3. Create active version
+    method = payload.http_method.upper()
+    if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+        method = "GET"
+
+    endpoint_path = payload.path if payload.path.startswith("/") else f"/{payload.path}"
+
+    version = APIEndpointVersion(
+        id=uuid.uuid4(),
+        endpoint_id=ep_id,
+        version_number=1,
+        http_method=method,
+        path=endpoint_path,
+        is_active=True,
+    )
+    session.add(version)
+    session.commit()
+
+    return EndpointItemResponse(
+        id=ep_id,
+        operation_key=endpoint.operation_key,
+        name=endpoint.name,
+        description=endpoint.description,
+        http_method=version.http_method,
+        path=version.path,
+        is_enabled=endpoint.is_enabled,
+    )
+
 
 
 @router.get("/rules", response_model=list[RuleItemResponse])

@@ -16,6 +16,15 @@ export interface EndpointItem {
   is_enabled: boolean;
 }
 
+export interface CreateEndpointPayload {
+  operation_key: string;
+  name: string;
+  description?: string;
+  http_method: string;
+  path: string;
+}
+
+
 export interface HealthStatus {
   status: "healthy" | "degraded" | "unhealthy";
   version: string;
