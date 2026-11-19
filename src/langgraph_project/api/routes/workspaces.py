@@ -1,19 +1,24 @@
 from __future__ import annotations
 
 from collections.abc import Generator, Sequence
+import os
+from pathlib import Path
 from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from langgraph_project.api.routes.agent import get_db_session, get_safety_rules
 from langgraph_project.api.schemas import (
+    APISourceItemResponse,
     AgentRunItemResponse,
     AuditEventItemResponse,
+    CreateAPISourceRequest,
     CreateEndpointRequest,
     EndpointItemResponse,
+    RuleInput,
     RuleItemResponse,
     WorkspaceItemResponse,
 )
@@ -21,9 +26,11 @@ from langgraph_project.database.models.agent_run import AgentRun
 from langgraph_project.database.models.api_endpoint import (
     APIEndpoint,
     APIEndpointVersion,
+    APIParameter,
 )
-from langgraph_project.database.models.api_source import APISource
+from langgraph_project.database.models.api_source import APIAuthConfig, APISource
 from langgraph_project.database.models.audit_event import AuditEvent
+from langgraph_project.database.models.metric_definition import MetricDefinition
 from langgraph_project.database.models.workspace import Workspace
 from langgraph_project.database.repositories.endpoint_repository import EndpointRepository
 from langgraph_project.processing.rule_engine import RuleDefinition
@@ -52,6 +59,242 @@ def list_workspaces(
         )
         for w in workspaces
     ]
+
+
+@router.get(
+    "/workspaces/{workspace_id}/sources",
+    response_model=list[APISourceItemResponse],
+)
+def list_workspace_sources(
+    workspace_id: uuid.UUID,
+    session: Session = Depends(get_db_session),
+) -> list[APISourceItemResponse]:
+    """List all API Sources configured within the specified workspace with auth metadata."""
+    sources = session.scalars(
+        select(APISource)
+        .where(APISource.workspace_id == workspace_id)
+        .order_by(APISource.created_at.desc())
+    ).all()
+
+    results: list[APISourceItemResponse] = []
+    for s in sources:
+        auth = session.scalars(
+            select(APIAuthConfig).where(
+                APIAuthConfig.api_source_id == s.id,
+                APIAuthConfig.is_active.is_(True),
+            )
+        ).first()
+
+        ep_count = session.scalars(
+            select(func.count(APIEndpoint.id)).where(APIEndpoint.api_source_id == s.id)
+        ).one()
+
+        auth_type = auth.auth_type if auth else "none"
+        auth_header = auth.config.get("header_name") if auth and auth.config else None
+        auth_param = auth.config.get("param_name") if auth and auth.config else None
+        auth_placement = auth.config.get("placement", "header") if auth and auth.config else None
+
+        results.append(
+            APISourceItemResponse(
+                id=s.id,
+                workspace_id=s.workspace_id,
+                name=s.name,
+                base_url=s.base_url,
+                version=s.version,
+                status=s.status,
+                description=s.description,
+                auth_type=auth_type,
+                auth_header=auth_header,
+                auth_param=auth_param,
+                auth_placement=auth_placement,
+                endpoints_count=ep_count,
+                created_at=s.created_at.isoformat() if s.created_at else "",
+            )
+        )
+    return results
+
+
+@router.post(
+    "/workspaces/{workspace_id}/sources",
+    response_model=APISourceItemResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_workspace_source(
+    workspace_id: uuid.UUID,
+    payload: CreateAPISourceRequest,
+    session: Session = Depends(get_db_session),
+) -> APISourceItemResponse:
+    """Register a new API Source with credentials/auth, optional endpoints, and safety rules."""
+    workspace = session.scalars(
+        select(Workspace).where(Workspace.id == workspace_id)
+    ).first()
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{workspace_id}' not found.",
+        )
+
+    # 1. Create API Source
+    source_id = uuid.uuid4()
+    source = APISource(
+        id=source_id,
+        workspace_id=workspace_id,
+        name=payload.name.strip(),
+        description=payload.description.strip() if payload.description else None,
+        base_url=payload.base_url.strip(),
+        version=payload.version.strip() if payload.version else "v1",
+        status="active",
+        created_by=workspace.created_by,
+    )
+    session.add(source)
+    session.flush()
+
+    # 2. Configure Auth
+    auth_type = payload.auth.auth_type
+    secret_ref = payload.auth.secret_ref
+    if not secret_ref and auth_type in ("api_key", "bearer"):
+        clean_name = "".join(c if c.isalnum() else "_" for c in payload.name).upper()
+        secret_ref = f"{clean_name}_KEY"
+
+    # If secret_value was passed, write into environment and .env
+    if payload.auth.secret_value and secret_ref:
+        clean_val = payload.auth.secret_value.strip()
+        os.environ[secret_ref] = clean_val
+        try:
+            env_file = Path(".env")
+            lines = env_file.read_text(encoding="utf-8").splitlines() if env_file.exists() else []
+            found = False
+            new_lines = []
+            for line in lines:
+                if line.startswith(f"{secret_ref}="):
+                    new_lines.append(f"{secret_ref}={clean_val}")
+                    found = True
+                else:
+                    new_lines.append(line)
+            if not found:
+                new_lines.append(f"{secret_ref}={clean_val}")
+            env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        except Exception:
+            pass
+
+    auth_config_record = APIAuthConfig(
+        id=uuid.uuid4(),
+        api_source_id=source_id,
+        auth_type=auth_type,
+        config={
+            "header_name": payload.auth.header_name,
+            "param_name": payload.auth.param_name,
+            "placement": payload.auth.placement,
+        },
+        secret_ref=secret_ref if auth_type in ("api_key", "bearer") else None,
+        is_active=True,
+    )
+    session.add(auth_config_record)
+
+    # 3. Create initial endpoints if provided
+    endpoints_created = 0
+    for ep in payload.initial_endpoints:
+        ep_id = uuid.uuid4()
+        endpoint = APIEndpoint(
+            id=ep_id,
+            api_source_id=source_id,
+            operation_key=ep.operation_key.strip(),
+            name=ep.name.strip(),
+            description=ep.description.strip() if ep.description else f"Endpoint {ep.name}",
+            is_enabled=True,
+        )
+        session.add(endpoint)
+        session.flush()
+
+        method = ep.http_method.upper() if ep.http_method else "GET"
+        if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            method = "GET"
+        endpoint_path = ep.path.strip()
+        if not endpoint_path.startswith("/"):
+            endpoint_path = f"/{endpoint_path}"
+
+        ep_version_id = uuid.uuid4()
+        ep_ver = APIEndpointVersion(
+            id=ep_version_id,
+            endpoint_id=ep_id,
+            version_number=1,
+            http_method=method,
+            path=endpoint_path,
+            is_active=True,
+        )
+        session.add(ep_ver)
+        session.flush()
+
+        for param in ep.parameters:
+            param_record = APIParameter(
+                id=uuid.uuid4(),
+                endpoint_version_id=ep_version_id,
+                name=param.name.strip(),
+                location=param.location,
+                data_type=param.data_type,
+                is_required=param.is_required,
+                default_value=param.default_value,
+                description=param.description,
+            )
+            session.add(param_record)
+
+        endpoints_created += 1
+
+    # 4. Create initial rules if provided
+    for rule in payload.initial_rules:
+        existing_metric = session.scalars(
+            select(MetricDefinition).where(
+                MetricDefinition.workspace_id == workspace_id,
+                MetricDefinition.key == rule.metric_key.strip(),
+            )
+        ).first()
+
+        new_rule_item = {
+            "id": f"{rule.metric_key}_rule_{uuid.uuid4().hex[:6]}",
+            "operator": rule.operator,
+            "threshold": rule.threshold,
+            "severity": rule.severity,
+            "message": rule.message,
+        }
+
+        if existing_metric:
+            meta = dict(existing_metric.metadata_json or {})
+            existing_rules = list(meta.get("rules", []))
+            existing_rules.append(new_rule_item)
+            meta["rules"] = existing_rules
+            existing_metric.metadata_json = meta
+        else:
+            metric = MetricDefinition(
+                id=uuid.uuid4(),
+                workspace_id=workspace_id,
+                key=rule.metric_key.strip(),
+                name=rule.name.strip(),
+                description=rule.message,
+                data_type="number",
+                unit=rule.unit or "",
+                aggregation_method="last",
+                metadata_json={"rules": [new_rule_item]},
+                is_active=True,
+            )
+            session.add(metric)
+
+    session.commit()
+
+    return APISourceItemResponse(
+        id=source.id,
+        workspace_id=source.workspace_id,
+        name=source.name,
+        base_url=source.base_url,
+        version=source.version,
+        status=source.status,
+        description=source.description,
+        auth_type=auth_type,
+        auth_header=payload.auth.header_name if auth_type == "api_key" else None,
+        auth_param=payload.auth.param_name,
+        auth_placement=payload.auth.placement,
+        endpoints_count=endpoints_created,
+        created_at=source.created_at.isoformat() if source.created_at else "",
+    )
 
 
 @router.get(
@@ -184,6 +427,79 @@ def list_safety_rules(
                 )
             )
     return rule_items
+
+
+@router.post(
+    "/workspaces/{workspace_id}/rules",
+    response_model=RuleItemResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_workspace_rule(
+    workspace_id: uuid.UUID,
+    payload: RuleInput,
+    session: Session = Depends(get_db_session),
+) -> RuleItemResponse:
+    """Register or append a safety rule for a metric within the workspace."""
+    workspace = session.scalars(
+        select(Workspace).where(Workspace.id == workspace_id)
+    ).first()
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{workspace_id}' not found.",
+        )
+
+    existing_metric = session.scalars(
+        select(MetricDefinition).where(
+            MetricDefinition.workspace_id == workspace_id,
+            MetricDefinition.key == payload.metric_key.strip(),
+        )
+    ).first()
+
+    rule_id = f"{payload.metric_key}_rule_{uuid.uuid4().hex[:6]}"
+    new_rule_item = {
+        "id": rule_id,
+        "operator": payload.operator,
+        "threshold": payload.threshold,
+        "severity": payload.severity,
+        "message": payload.message,
+    }
+
+    if existing_metric:
+        meta = dict(existing_metric.metadata_json or {})
+        existing_rules = list(meta.get("rules", []))
+        existing_rules.append(new_rule_item)
+        meta["rules"] = existing_rules
+        existing_metric.metadata_json = meta
+        unit_str = existing_metric.unit
+    else:
+        metric = MetricDefinition(
+            id=uuid.uuid4(),
+            workspace_id=workspace_id,
+            key=payload.metric_key.strip(),
+            name=payload.name.strip(),
+            description=payload.message,
+            data_type="number",
+            unit=payload.unit or "",
+            aggregation_method="last",
+            metadata_json={"rules": [new_rule_item]},
+            is_active=True,
+        )
+        session.add(metric)
+        unit_str = payload.unit
+
+    session.commit()
+
+    return RuleItemResponse(
+        rule_id=rule_id,
+        metric=payload.metric_key,
+        operator=payload.operator,
+        threshold=payload.threshold,
+        severity=payload.severity,
+        message=payload.message,
+        unit=unit_str,
+        metric_name=payload.name,
+    )
 
 
 @router.get("/audit-events", response_model=list[AuditEventItemResponse])

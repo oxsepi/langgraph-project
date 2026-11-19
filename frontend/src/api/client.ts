@@ -3,6 +3,9 @@ import {
   WorkspaceItem,
   EndpointItem,
   CreateEndpointPayload,
+  APISourceItem,
+  CreateAPISourcePayload,
+  RuleInputPayload,
 } from "../types/workspace";
 import { SafetyRule, AuditEventItem, AgentRunItem } from "../types/rules";
 import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
@@ -82,6 +85,35 @@ export async function fetchAuditEvents(severity?: string): Promise<AuditEventIte
 export async function fetchAgentRuns(): Promise<AgentRunItem[]> {
   const res = await fetch(`${BASE_URL}/agent-runs`);
   return handleResponse<AgentRunItem[]>(res);
+}
+
+export async function fetchWorkspaceSources(workspaceId: string): Promise<APISourceItem[]> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/sources`);
+  return handleResponse<APISourceItem[]>(res);
+}
+
+export async function createWorkspaceSource(
+  workspaceId: string,
+  payload: CreateAPISourcePayload
+): Promise<APISourceItem> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/sources`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<APISourceItem>(res);
+}
+
+export async function createWorkspaceRule(
+  workspaceId: string,
+  payload: RuleInputPayload
+): Promise<SafetyRule> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/rules`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<SafetyRule>(res);
 }
 
 

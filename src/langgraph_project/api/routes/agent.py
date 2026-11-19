@@ -21,7 +21,9 @@ from langgraph_project.application.api_execution_service import APIExecutionServ
 from langgraph_project.database.connection import session_scope
 from langgraph_project.graph.builder import build_agent_graph
 from langgraph_project.graph.llm import get_local_chat_model
-from langgraph_project.processing.rule_engine import RuleDefinition
+from langgraph_project.database.models.metric_definition import MetricDefinition
+from langgraph_project.processing.rule_engine import RuleDefinition, RuleEvaluator
+from sqlalchemy import select
 
 router = APIRouter(prefix="/agent", tags=["Agent"])
 
@@ -42,9 +44,11 @@ def get_chat_model() -> Any:
     return get_local_chat_model()
 
 
-def get_safety_rules() -> dict[str, Sequence[RuleDefinition]]:
-    """Provide active declarative safety rules."""
-    return {
+def get_safety_rules(
+    session: Session = Depends(get_db_session),
+) -> dict[str, Sequence[RuleDefinition]]:
+    """Provide active declarative safety rules (combining defaults and database metrics)."""
+    rules_dict: dict[str, list[RuleDefinition]] = {
         "pressure_psi": [
             RuleDefinition(
                 rule_id="p_crit",
@@ -62,6 +66,20 @@ def get_safety_rules() -> dict[str, Sequence[RuleDefinition]]:
             ),
         ]
     }
+    try:
+        metrics = session.scalars(
+            select(MetricDefinition).where(MetricDefinition.is_active.is_(True))
+        ).all()
+        for m in metrics:
+            parsed = RuleEvaluator.parse_rules_from_metric(m)
+            if parsed:
+                if m.key in rules_dict:
+                    rules_dict[m.key].extend(parsed)
+                else:
+                    rules_dict[m.key] = list(parsed)
+    except Exception:
+        pass
+    return rules_dict
 
 
 def _extract_steps_and_answer(messages: list[Any]) -> tuple[str, list[AgentStep]]:

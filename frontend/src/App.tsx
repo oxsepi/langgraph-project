@@ -10,12 +10,16 @@ import {
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
 import { EndpointCard } from "./components/registry/EndpointCard";
 import { AddEndpointModal } from "./components/registry/AddEndpointModal";
+import { APISourceCard } from "./components/registry/APISourceCard";
+import { RegisterSourceModal } from "./components/registry/RegisterSourceModal";
 import { AuditTable } from "./components/audit/AuditTable";
 import {
   HealthStatus,
   WorkspaceItem,
   EndpointItem,
   CreateEndpointPayload,
+  APISourceItem,
+  CreateAPISourcePayload,
 } from "./types/workspace";
 import { SafetyRule, SafetyAlert, AuditEventItem, AgentRunItem } from "./types/rules";
 import { AgentStreamEvent } from "./types/agent";
@@ -23,13 +27,15 @@ import {
   fetchHealth,
   fetchWorkspaces,
   fetchWorkspaceEndpoints,
+  fetchWorkspaceSources,
   fetchSafetyRules,
   createWorkspaceEndpoint,
+  createWorkspaceSource,
   fetchAuditEvents,
   fetchAgentRuns,
 } from "./api/client";
 import { streamAgentQuery } from "./api/stream";
-import { Terminal, Layers, ShieldCheck, Database, Info, Plus } from "lucide-react";
+import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key } from "lucide-react";
 
 export default function App(): JSX.Element {
   const [activeTab, setActiveTab] = useState<TabType>("operation");
@@ -38,12 +44,26 @@ export default function App(): JSX.Element {
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>("");
   const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
+  const [apiSources, setApiSources] = useState<APISourceItem[]>([]);
   const [safetyRules, setSafetyRules] = useState<SafetyRule[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
   const [agentRuns, setAgentRuns] = useState<AgentRunItem[]>([]);
   const [isRefreshingAudit, setIsRefreshingAudit] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isRegisterSourceModalOpen, setIsRegisterSourceModalOpen] = useState(false);
+
+  // Load API Sources
+  const loadSourcesData = useCallback(async (wsId: string) => {
+    if (!wsId) return;
+    try {
+      const data = await fetchWorkspaceSources(wsId);
+      setApiSources(data);
+    } catch (err) {
+      console.error("Sources fetch failed:", err);
+      setApiSources([]);
+    }
+  }, []);
 
   // Load audit trail events and runs
   const loadAuditData = useCallback(async () => {
@@ -131,10 +151,11 @@ export default function App(): JSX.Element {
   }, [activeTab, loadAuditData]);
 
 
-  // Fetch endpoints whenever workspace changes
+  // Fetch endpoints and API sources whenever workspace changes
   useEffect(() => {
     if (!selectedWorkspaceId) {
       setEndpoints([]);
+      setApiSources([]);
       return;
     }
 
@@ -148,10 +169,24 @@ export default function App(): JSX.Element {
         if (isMounted) setEndpoints([]);
       });
 
+    loadSourcesData(selectedWorkspaceId);
+
     return () => {
       isMounted = false;
     };
-  }, [selectedWorkspaceId]);
+  }, [selectedWorkspaceId, loadSourcesData]);
+
+  // Handle register source and endpoints
+  const handleCreateSource = async (payload: CreateAPISourcePayload) => {
+    if (!selectedWorkspaceId) return;
+    await createWorkspaceSource(selectedWorkspaceId, payload);
+    await Promise.all([
+      loadSourcesData(selectedWorkspaceId),
+      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+      fetchSafetyRules().then(setSafetyRules),
+      loadAuditData(),
+    ]);
+  };
 
   // Execute Agent Query via Server-Sent Events (SSE)
   const handleExecuteQuery = async () => {
@@ -406,55 +441,127 @@ export default function App(): JSX.Element {
 
             {/* API Registry Deck */}
             {activeTab === "registry" && (
-              <div className="flex-1 flex flex-col space-y-4">
-                <div className="tactile-convex p-5 rounded-xl border border-surface-border flex items-center justify-between">
+              <div className="flex-1 flex flex-col space-y-6">
+                {/* Header Deck */}
+                <div className="tactile-convex p-5 rounded-xl border border-surface-border flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div className="flex items-center space-x-3">
                     <div className="w-9 h-9 rounded-lg tactile-concave flex items-center justify-center text-brand-400 border border-brand-500/20">
                       <Layers className="w-5 h-5" />
                     </div>
                     <div>
-                      <h2 className="text-sm font-bold text-white font-mono tracking-wide">
+                      <h2 className="text-sm font-bold text-white font-mono tracking-wide uppercase">
                         DYNAMIC API & TOOL REGISTRY
                       </h2>
                       <p className="text-xs text-gray-400 font-mono">
-                        Workspace: <span className="text-brand-300 font-semibold">{activeWorkspace?.name}</span> • {endpoints.length} Registered Endpoints
+                        Workspace: <span className="text-brand-300 font-semibold">{activeWorkspace?.name}</span> • {apiSources.length} Connected Sources • {endpoints.length} Mounted Endpoints
                       </p>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setIsAddModalOpen(true)}
-                    className="tactile-btn flex items-center space-x-2 px-4 py-2 rounded-lg text-xs font-mono font-bold text-brand-300 border border-brand-500/40 hover:text-white cursor-pointer transition-all"
-                  >
-                    <Plus className="w-4 h-4 text-brand-400" />
-                    <span>REGISTER TOOL</span>
-                  </button>
-                </div>
-
-                {endpoints.length === 0 ? (
-                  <div className="tactile-concave rounded-xl border border-surface-border p-8 flex flex-col items-center justify-center text-center text-gray-500 font-mono">
-                    <p className="text-xs mb-2">No API endpoints registered in this workspace yet.</p>
+                  <div className="flex items-center space-x-2.5">
                     <button
                       type="button"
                       onClick={() => setIsAddModalOpen(true)}
-                      className="tactile-btn px-4 py-1.5 rounded-lg text-xs text-brand-400 border border-surface-border"
+                      className="tactile-btn flex items-center space-x-1.5 px-3 py-2 rounded-lg text-xs font-mono text-gray-300 hover:text-white border border-surface-border cursor-pointer transition-all"
                     >
-                      Add First Endpoint
+                      <Plus className="w-3.5 h-3.5 text-gray-400" />
+                      <span>Quick Endpoint</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsRegisterSourceModalOpen(true)}
+                      className="tactile-btn flex items-center space-x-2 px-4 py-2 rounded-lg text-xs font-mono font-bold text-brand-300 border border-brand-500/40 hover:text-white cursor-pointer transition-all bg-brand-500/10"
+                    >
+                      <Key className="w-4 h-4 text-brand-400" />
+                      <span>REGISTER API SOURCE (AUTH)</span>
                     </button>
                   </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {endpoints.map((ep) => (
-                      <EndpointCard key={ep.id} endpoint={ep} />
-                    ))}
-                  </div>
-                )}
+                </div>
 
+                {/* Section 1: Connected Upstream API Sources */}
+                <div className="flex flex-col space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <Server className="w-4 h-4 text-brand-400" />
+                      <h3 className="text-xs font-bold text-white font-mono tracking-wider uppercase">
+                        Configured Upstream API Sources
+                      </h3>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-surface-subtle text-brand-300 border border-surface-border">
+                        {apiSources.length} Sources
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-gray-500">
+                      Credentials validated & isolated per workspace
+                    </span>
+                  </div>
+
+                  {apiSources.length === 0 ? (
+                    <div className="tactile-concave rounded-xl border border-surface-border p-6 flex flex-col items-center justify-center text-center text-gray-500 font-mono space-y-2">
+                      <p className="text-xs">No explicit upstream API sources configured yet.</p>
+                      <button
+                        type="button"
+                        onClick={() => setIsRegisterSourceModalOpen(true)}
+                        className="tactile-btn px-4 py-1.5 rounded-lg text-xs text-brand-300 border border-brand-500/30 font-mono font-bold cursor-pointer"
+                      >
+                        + Register First API Source (With Auth)
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-4">
+                      {apiSources.map((source) => (
+                        <APISourceCard
+                          key={source.id}
+                          source={source}
+                          endpoints={endpoints}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 2: All Mounted Tool Endpoints */}
+                <div className="flex flex-col space-y-3 pt-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <Layers className="w-4 h-4 text-emerald-400" />
+                      <h3 className="text-xs font-bold text-white font-mono tracking-wider uppercase">
+                        Mounted Agent Tool Endpoints
+                      </h3>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-surface-subtle text-emerald-400 border border-surface-border">
+                        {endpoints.length} Active Tools
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-gray-500">
+                      Available to LLM ReAct Tool Calling Loop
+                    </span>
+                  </div>
+
+                  {endpoints.length === 0 ? (
+                    <div className="tactile-concave rounded-xl border border-surface-border p-6 flex flex-col items-center justify-center text-center text-gray-500 font-mono">
+                      <p className="text-xs mb-2">No active tool endpoints mounted.</p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {endpoints.map((ep) => (
+                        <EndpointCard key={ep.id} endpoint={ep} />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Modals */}
                 <AddEndpointModal
                   isOpen={isAddModalOpen}
                   onClose={() => setIsAddModalOpen(false)}
                   onSubmit={handleCreateEndpoint}
+                  workspaceName={activeWorkspace?.name || "Workspace"}
+                />
+
+                <RegisterSourceModal
+                  isOpen={isRegisterSourceModalOpen}
+                  onClose={() => setIsRegisterSourceModalOpen(false)}
+                  onSubmit={handleCreateSource}
                   workspaceName={activeWorkspace?.name || "Workspace"}
                 />
               </div>

@@ -24,6 +24,69 @@ export interface CreateEndpointPayload {
   path: string;
 }
 
+export interface APISourceItem {
+  id: string;
+  workspace_id: string;
+  name: string;
+  base_url: string;
+  version: string | null;
+  status: string;
+  description: string | null;
+  auth_type: "none" | "api_key" | "bearer" | string;
+  auth_header: string | null;
+  auth_param: string | null;
+  auth_placement: string | null;
+  endpoints_count: number;
+  created_at: string;
+}
+
+export interface AuthConfigPayload {
+  auth_type: "none" | "api_key" | "bearer";
+  header_name?: string;
+  param_name?: string;
+  placement?: "header" | "query";
+  secret_ref?: string;
+  secret_value?: string;
+}
+
+export interface ParameterDefinition {
+  name: string;
+  location: "query" | "header" | "path" | "body";
+  data_type: "string" | "integer" | "number" | "boolean" | "array" | "object";
+  is_required: boolean;
+  default_value?: string;
+  description?: string;
+}
+
+export interface EndpointInputPayload {
+  operation_key: string;
+  name: string;
+  http_method: string;
+  path: string;
+  description?: string;
+  parameters?: ParameterDefinition[];
+}
+
+export interface RuleInputPayload {
+  metric_key: string;
+  name: string;
+  operator: string;
+  threshold: unknown;
+  severity: "INFO" | "WARNING" | "CRITICAL";
+  message: string;
+  unit?: string;
+}
+
+export interface CreateAPISourcePayload {
+  name: string;
+  base_url: string;
+  version?: string;
+  description?: string;
+  auth: AuthConfigPayload;
+  initial_endpoints?: EndpointInputPayload[];
+  initial_rules?: RuleInputPayload[];
+}
+
 
 export interface HealthStatus {
   status: "healthy" | "degraded" | "unhealthy";

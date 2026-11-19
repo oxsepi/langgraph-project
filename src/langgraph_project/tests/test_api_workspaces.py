@@ -8,14 +8,26 @@ import pytest
 
 from langgraph_project.api.app import app
 from langgraph_project.api.routes.workspaces import (
+    create_workspace_rule,
+    create_workspace_source,
     list_safety_rules,
     list_workspace_endpoints,
+    list_workspace_sources,
     list_workspaces,
+)
+from langgraph_project.api.schemas import (
+    AuthConfigInput,
+    CreateAPISourceRequest,
+    EndpointInput,
+    ParameterInput,
+    RuleInput,
 )
 from langgraph_project.database.models.api_endpoint import (
     APIEndpoint,
     APIEndpointVersion,
 )
+from langgraph_project.database.models.api_source import APIAuthConfig, APISource
+from langgraph_project.database.models.metric_definition import MetricDefinition
 from langgraph_project.database.models.workspace import Workspace
 from langgraph_project.processing.rule_engine import RuleDefinition
 
@@ -106,3 +118,122 @@ def test_list_safety_rules():
     assert results[0].metric == "pressure_psi"
     assert results[0].threshold == 4000.0
     assert results[0].severity == "CRITICAL"
+
+
+def test_list_workspace_sources():
+    """Verify retrieving list of API sources with authentication details."""
+    mock_session = MagicMock()
+    ws_id = uuid.uuid4()
+    source_id = uuid.uuid4()
+    source = APISource(
+        id=source_id,
+        workspace_id=ws_id,
+        name="OpenWeatherMap Service",
+        base_url="https://api.openweathermap.org",
+        version="v2.5",
+        status="active",
+        description="Live meteorology stream",
+    )
+    auth = APIAuthConfig(
+        id=uuid.uuid4(),
+        api_source_id=source_id,
+        auth_type="api_key",
+        config={"header_name": "X-API-Key", "placement": "header"},
+        secret_ref="OPENWEATHER_API_KEY",
+        is_active=True,
+    )
+
+    mock_session.scalars.return_value.all.return_value = [source]
+    mock_session.scalars.return_value.first.return_value = auth
+    mock_session.scalars.return_value.one.return_value = 2
+
+    results = list_workspace_sources(workspace_id=ws_id, session=mock_session)
+    assert len(results) == 1
+    assert results[0].name == "OpenWeatherMap Service"
+    assert results[0].base_url == "https://api.openweathermap.org"
+    assert results[0].auth_type == "api_key"
+    assert results[0].auth_header == "X-API-Key"
+    assert results[0].endpoints_count == 2
+
+
+def test_create_workspace_source():
+    """Verify creating a new API source with API key and initial endpoint."""
+    mock_session = MagicMock()
+    ws_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    ws = Workspace(id=ws_id, name="Test WS", slug="test-ws", created_by=user_id)
+    mock_session.scalars.return_value.first.side_effect = [ws, None]
+
+    payload = CreateAPISourceRequest(
+        name="Custom SCADA",
+        base_url="https://scada.local",
+        version="v1",
+        description="Industrial telemetry hub",
+        auth=AuthConfigInput(
+            auth_type="bearer",
+            secret_ref="CUSTOM_SCADA_TOKEN",
+            secret_value="dummy_token_123",
+        ),
+        initial_endpoints=[
+            EndpointInput(
+                operation_key="read_pressure",
+                name="Read Rig Pressure",
+                http_method="GET",
+                path="/pressure",
+                description="Read hydraulic pressure",
+                parameters=[
+                    ParameterInput(
+                        name="sensor_id",
+                        location="query",
+                        data_type="string",
+                        is_required=True,
+                    )
+                ],
+            )
+        ],
+        initial_rules=[
+            RuleInput(
+                metric_key="pressure_psi",
+                name="High Pressure",
+                operator=">",
+                threshold=4000.0,
+                severity="CRITICAL",
+                message="Overpressure hazard",
+            )
+        ],
+    )
+
+    resp = create_workspace_source(
+        workspace_id=ws_id, payload=payload, session=mock_session
+    )
+    assert resp.name == "Custom SCADA"
+    assert resp.auth_type == "bearer"
+    assert resp.endpoints_count == 1
+    assert mock_session.add.called
+    assert mock_session.commit.called
+
+
+def test_create_workspace_rule():
+    """Verify creating or appending a safety rule to a workspace metric."""
+    mock_session = MagicMock()
+    ws_id = uuid.uuid4()
+    ws = Workspace(id=ws_id, name="Test WS", slug="test-ws", created_by=uuid.uuid4())
+    mock_session.scalars.return_value.first.side_effect = [ws, None]
+
+    payload = RuleInput(
+        metric_key="temp_c",
+        name="Temperature Guard",
+        operator=">",
+        threshold=85.0,
+        severity="WARNING",
+        message="Temperature elevated",
+        unit="C",
+    )
+
+    resp = create_workspace_rule(
+        workspace_id=ws_id, payload=payload, session=mock_session
+    )
+    assert resp.metric == "temp_c"
+    assert resp.threshold == 85.0
+    assert resp.severity == "WARNING"
+    assert mock_session.commit.called

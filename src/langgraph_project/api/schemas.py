@@ -76,6 +76,74 @@ class CreateEndpointRequest(BaseModel):
     path: str = Field(default="/")
 
 
+class AuthConfigInput(BaseModel):
+    """Authentication configuration for registering an API Source."""
+    auth_type: Literal["none", "api_key", "bearer"] = "none"
+    header_name: str = "X-API-Key"
+    param_name: str | None = None
+    placement: Literal["header", "query"] = "header"
+    secret_ref: str | None = None
+    secret_value: str | None = None
+
+
+class ParameterInput(BaseModel):
+    """Parameter definition for an API endpoint."""
+    name: str
+    location: Literal["query", "header", "path", "body"] = "query"
+    data_type: Literal["string", "integer", "number", "boolean", "array", "object"] = "string"
+    is_required: bool = False
+    default_value: str | None = None
+    description: str | None = None
+
+
+class EndpointInput(BaseModel):
+    """Initial endpoint definition bundled inside source creation."""
+    operation_key: str = Field(..., min_length=2, max_length=100)
+    name: str = Field(..., min_length=2, max_length=150)
+    http_method: str = "GET"
+    path: str = "/"
+    description: str | None = None
+    parameters: list[ParameterInput] = Field(default_factory=list)
+
+
+class RuleInput(BaseModel):
+    """Declarative safety rule input associated with an API metric."""
+    metric_key: str = Field(..., min_length=2, max_length=100)
+    name: str = Field(..., min_length=2, max_length=150)
+    operator: str = ">"
+    threshold: Any = 0
+    severity: Literal["INFO", "WARNING", "CRITICAL"] = "WARNING"
+    message: str
+    unit: str | None = None
+
+
+class CreateAPISourceRequest(BaseModel):
+    """Comprehensive payload to register a new API Source, auth, endpoints, and rules."""
+    name: str = Field(..., min_length=2, max_length=150)
+    base_url: str = Field(..., min_length=5)
+    version: str | None = "v1"
+    description: str | None = None
+    auth: AuthConfigInput = Field(default_factory=AuthConfigInput)
+    initial_endpoints: list[EndpointInput] = Field(default_factory=list)
+    initial_rules: list[RuleInput] = Field(default_factory=list)
+
+
+class APISourceItemResponse(BaseModel):
+    """API Source summary with credentials metadata for UI inspection."""
+    id: uuid.UUID
+    workspace_id: uuid.UUID
+    name: str
+    base_url: str
+    version: str | None = None
+    status: str = "active"
+    description: str | None = None
+    auth_type: str = "none"
+    auth_header: str | None = None
+    auth_param: str | None = None
+    auth_placement: str | None = None
+    endpoints_count: int = 0
+    created_at: str
+
 
 class RuleItemResponse(BaseModel):
     """Declarative safety rule definition for front-end display."""
@@ -85,6 +153,8 @@ class RuleItemResponse(BaseModel):
     threshold: Any
     severity: str
     message: str
+    unit: str | None = None
+    metric_name: str | None = None
 
 
 class AuditEventItemResponse(BaseModel):
