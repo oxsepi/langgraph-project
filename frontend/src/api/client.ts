@@ -116,4 +116,30 @@ export async function createWorkspaceRule(
   return handleResponse<SafetyRule>(res);
 }
 
+export async function createSourceEndpoint(
+  sourceId: string,
+  payload: CreateEndpointPayload
+): Promise<EndpointItem> {
+  const res = await fetch(`${BASE_URL}/sources/${sourceId}/endpoints`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<EndpointItem>(res);
+}
+
+export async function deleteAPISource(sourceId: string): Promise<{ status: string; source_id: string; name: string }> {
+  const res = await fetch(`${BASE_URL}/sources/${sourceId}`, {
+    method: "DELETE",
+  });
+  return handleResponse<{ status: string; source_id: string; name: string }>(res);
+}
+
+export async function deleteEndpoint(endpointId: string): Promise<{ status: string; endpoint_id: string; name: string }> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}`, {
+    method: "DELETE",
+  });
+  return handleResponse<{ status: string; endpoint_id: string; name: string }>(res);
+}
+
 

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Generator, Sequence
+from datetime import datetime, timezone
 import json
+import time
 from typing import Any
 import uuid
 
@@ -19,6 +21,8 @@ from langgraph_project.api.schemas import (
 from langgraph_project.application.agent_tools import load_workspace_tools
 from langgraph_project.application.api_execution_service import APIExecutionService
 from langgraph_project.database.connection import session_scope
+from langgraph_project.database.models.agent_run import AgentRun, AgentRunStep
+from langgraph_project.database.models.audit_event import AuditEvent
 from langgraph_project.graph.builder import build_agent_graph
 from langgraph_project.graph.llm import get_local_chat_model
 from langgraph_project.database.models.metric_definition import MetricDefinition
@@ -26,6 +30,96 @@ from langgraph_project.processing.rule_engine import RuleDefinition, RuleEvaluat
 from sqlalchemy import select
 
 router = APIRouter(prefix="/agent", tags=["Agent"])
+
+
+def save_agent_run_and_audit(
+    workspace_id: uuid.UUID,
+    prompt: str,
+    steps_data: list[dict[str, Any]],
+    alerts_data: list[dict[str, Any]],
+    has_critical: bool,
+    final_response: str | None,
+    latency_ms: float | None = None,
+    error_message: str | None = None,
+) -> uuid.UUID:
+    """Persist an agent execution run, its individual steps, and corresponding audit events."""
+    try:
+        with session_scope() as session:
+            run_id = uuid.uuid4()
+            run_status = (
+                "failed"
+                if error_message
+                else ("blocked_by_guard" if has_critical else "completed")
+            )
+            run = AgentRun(
+                id=run_id,
+                workspace_id=workspace_id,
+                prompt=prompt,
+                status=run_status,
+                total_steps=len(steps_data),
+                final_response=final_response,
+                latency_ms=latency_ms,
+                error_message=error_message,
+                completed_at=datetime.now(timezone.utc),
+            )
+            session.add(run)
+            session.flush()
+
+            for idx, s in enumerate(steps_data, start=1):
+                out = s.get("tool_output")
+                formatted_out = out if isinstance(out, dict) else ({"raw": out} if out else None)
+                step = AgentRunStep(
+                    id=uuid.uuid4(),
+                    agent_run_id=run_id,
+                    step_index=idx,
+                    node_name=s.get("node_name", "agent"),
+                    step_type=s.get("step_type", "thought"),
+                    tool_name=s.get("tool_name"),
+                    tool_args=s.get("tool_args") or {},
+                    tool_output=formatted_out,
+                    alerts=s.get("alerts") or [],
+                    has_critical_violation=s.get("has_critical_violation", False),
+                )
+                session.add(step)
+
+            # Audit events
+            if has_critical:
+                audit = AuditEvent(
+                    id=uuid.uuid4(),
+                    workspace_id=workspace_id,
+                    actor_type="agent",
+                    event_category="data_guard",
+                    severity="CRITICAL",
+                    action="block_execution",
+                    details={
+                        "run_id": str(run_id),
+                        "prompt": prompt[:120],
+                        "alerts": alerts_data,
+                    },
+                )
+                session.add(audit)
+
+            # Execution audit event
+            run_audit = AuditEvent(
+                id=uuid.uuid4(),
+                workspace_id=workspace_id,
+                actor_type="agent",
+                event_category="agent_execution",
+                severity="INFO" if not error_message else "CRITICAL",
+                action="execution_completed" if not error_message else "execution_failed",
+                details={
+                    "run_id": str(run_id),
+                    "prompt": prompt[:120],
+                    "steps_count": len(steps_data),
+                    "status": run_status,
+                },
+            )
+            session.add(run_audit)
+            session.commit()
+            return run_id
+    except Exception as e:
+        print("Failed to persist agent run or audit event:", e)
+        return uuid.uuid4()
 
 
 def get_db_session() -> Generator[Session, None, None]:
@@ -131,6 +225,7 @@ def execute_agent_query(
     safety_rules: dict[str, Sequence[RuleDefinition]] = Depends(get_safety_rules),
 ) -> AgentQueryResponse:
     """Execute LangGraph agent workflow with dynamic workspace tools and declarative safety guards."""
+    start_time = time.perf_counter()
     try:
         tools = load_workspace_tools(
             session=session,
@@ -151,6 +246,17 @@ def execute_agent_query(
 
         final_state = graph.invoke(initial_state)
     except Exception as exc:
+        latency = (time.perf_counter() - start_time) * 1000.0
+        save_agent_run_and_audit(
+            workspace_id=request.workspace_id,
+            prompt=request.prompt,
+            steps_data=[],
+            alerts_data=[],
+            has_critical=True,
+            final_response=None,
+            latency_ms=latency,
+            error_message=str(exc),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Agent graph execution failed: {exc}",
@@ -171,12 +277,44 @@ def execute_agent_query(
         for a in raw_alerts
     ]
 
+    has_crit = bool(final_state.get("has_critical_violation", False))
+    latency = (time.perf_counter() - start_time) * 1000.0
+
+    save_agent_run_and_audit(
+        workspace_id=request.workspace_id,
+        prompt=request.prompt,
+        steps_data=[
+            {
+                "node_name": "agent",
+                "step_type": s.step_type,
+                "tool_name": s.tool_name,
+                "tool_args": s.tool_args,
+                "tool_output": s.tool_output,
+            }
+            for s in steps
+        ],
+        alerts_data=[
+            {
+                "rule_id": a.rule_id,
+                "metric": a.metric,
+                "observed_value": a.observed_value,
+                "threshold": a.threshold,
+                "severity": a.severity,
+                "message": a.message,
+            }
+            for a in alerts
+        ],
+        has_critical=has_crit,
+        final_response=final_answer,
+        latency_ms=latency,
+    )
+
     return AgentQueryResponse(
         answer=final_answer or "Agent completed reasoning without final text.",
         workspace_id=request.workspace_id,
         steps=steps,
         alerts=alerts,
-        has_critical_violation=bool(final_state.get("has_critical_violation", False)),
+        has_critical_violation=has_crit,
     )
 
 
@@ -185,9 +323,15 @@ def generate_agent_events(
     initial_state: dict[str, Any],
     workspace_id: uuid.UUID,
 ) -> Generator[str, None, None]:
-    """Yield Server-Sent Events (SSE) representing agent execution steps."""
-    yield f"data: {json.dumps({'event': 'start', 'prompt': initial_state['messages'][0].content, 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
+    """Yield Server-Sent Events (SSE) representing agent execution steps and persist observability logs."""
+    prompt_str = initial_state["messages"][0].content
+    yield f"data: {json.dumps({'event': 'start', 'prompt': prompt_str, 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
 
+    start_time = time.perf_counter()
+    collected_steps: list[dict[str, Any]] = []
+    collected_alerts: list[dict[str, Any]] = []
+    has_critical_violation = False
+    last_ai_content = ""
     last_tools_results: list[dict[str, Any]] = []
 
     try:
@@ -204,12 +348,24 @@ def generate_agent_events(
                                         "tool": tc.get("name"),
                                         "args": tc.get("args"),
                                     }
+                                    collected_steps.append({
+                                        "node_name": "agent",
+                                        "step_type": "tool_call",
+                                        "tool_name": tc.get("name"),
+                                        "tool_args": tc.get("args"),
+                                    })
                                     yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
                             if msg.content:
+                                last_ai_content = str(msg.content)
                                 payload = {
                                     "event": "ai_message",
-                                    "content": str(msg.content),
+                                    "content": last_ai_content,
                                 }
+                                collected_steps.append({
+                                    "node_name": "agent",
+                                    "step_type": "ai_thought",
+                                    "tool_output": last_ai_content,
+                                })
                                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
                 elif node_name == "tools":
@@ -231,6 +387,10 @@ def generate_agent_events(
                 elif node_name == "process_and_guard":
                     alerts = node_update.get("alerts", [])
                     has_crit = node_update.get("has_critical_violation", False)
+                    if has_crit:
+                        has_critical_violation = True
+                    if alerts:
+                        collected_alerts.extend(alerts)
                     enriched_msgs = node_update.get("messages", [])
 
                     if last_tools_results:
@@ -243,6 +403,14 @@ def generate_agent_events(
                                 "alerts": alerts,
                                 "has_critical_violation": has_crit,
                             }
+                            collected_steps.append({
+                                "node_name": "tools",
+                                "step_type": "tool_result",
+                                "tool_name": t_res.get("tool_name"),
+                                "tool_output": final_output if isinstance(final_output, dict) else {"raw": str(final_output)},
+                                "alerts": alerts,
+                                "has_critical_violation": has_crit,
+                            })
                             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
                         last_tools_results = []
                     elif enriched_msgs:
@@ -261,11 +429,41 @@ def generate_agent_events(
                                 "alerts": alerts,
                                 "has_critical_violation": has_crit,
                             }
+                            collected_steps.append({
+                                "node_name": "tools",
+                                "step_type": "tool_result",
+                                "tool_name": getattr(em, "name", None),
+                                "tool_output": parsed if isinstance(parsed, dict) else {"raw": str(parsed)},
+                                "alerts": alerts,
+                                "has_critical_violation": has_crit,
+                            })
                             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+        latency = (time.perf_counter() - start_time) * 1000.0
+        save_agent_run_and_audit(
+            workspace_id=workspace_id,
+            prompt=prompt_str,
+            steps_data=collected_steps,
+            alerts_data=collected_alerts,
+            has_critical=has_critical_violation,
+            final_response=last_ai_content or "Execution completed.",
+            latency_ms=latency,
+        )
 
         yield f"data: {json.dumps({'event': 'completed', 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
     except Exception as exc:
+        latency = (time.perf_counter() - start_time) * 1000.0
+        save_agent_run_and_audit(
+            workspace_id=workspace_id,
+            prompt=prompt_str,
+            steps_data=collected_steps,
+            alerts_data=collected_alerts,
+            has_critical=True,
+            final_response=None,
+            latency_ms=latency,
+            error_message=str(exc),
+        )
         err_payload = {"event": "error", "message": str(exc)}
         yield f"data: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"

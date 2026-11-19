@@ -8,6 +8,7 @@ export interface WorkspaceItem {
 
 export interface EndpointItem {
   id: string;
+  api_source_id?: string | null;
   operation_key: string;
   name: string;
   description: string | null;
@@ -22,6 +23,8 @@ export interface CreateEndpointPayload {
   description?: string;
   http_method: string;
   path: string;
+  source_id?: string;
+  parameters?: ParameterDefinition[];
 }
 
 export interface APISourceItem {

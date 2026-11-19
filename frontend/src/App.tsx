@@ -30,7 +30,9 @@ import {
   fetchWorkspaceSources,
   fetchSafetyRules,
   createWorkspaceEndpoint,
+  createSourceEndpoint,
   createWorkspaceSource,
+  deleteAPISource,
   fetchAuditEvents,
   fetchAgentRuns,
 } from "./api/client";
@@ -51,6 +53,7 @@ export default function App(): JSX.Element {
   const [isRefreshingAudit, setIsRefreshingAudit] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [targetAddEndpointSource, setTargetAddEndpointSource] = useState<APISourceItem | null>(null);
   const [isRegisterSourceModalOpen, setIsRegisterSourceModalOpen] = useState(false);
 
   // Load API Sources
@@ -335,8 +338,30 @@ export default function App(): JSX.Element {
 
   const handleCreateEndpoint = async (payload: CreateEndpointPayload) => {
     if (!selectedWorkspaceId) return;
-    const newEp = await createWorkspaceEndpoint(selectedWorkspaceId, payload);
+    let newEp: EndpointItem;
+    if (payload.source_id) {
+      newEp = await createSourceEndpoint(payload.source_id, payload);
+    } else {
+      newEp = await createWorkspaceEndpoint(selectedWorkspaceId, payload);
+    }
     setEndpoints((prev) => [...prev, newEp]);
+    await loadSourcesData(selectedWorkspaceId);
+    await loadAuditData();
+  };
+
+  const handleDeleteSource = async (source: APISourceItem) => {
+    if (!selectedWorkspaceId) return;
+    await deleteAPISource(source.id);
+    await Promise.all([
+      loadSourcesData(selectedWorkspaceId),
+      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+      loadAuditData(),
+    ]);
+  };
+
+  const handleOpenAddEndpoint = (source?: APISourceItem) => {
+    setTargetAddEndpointSource(source || null);
+    setIsAddModalOpen(true);
   };
 
   const activeWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId);
@@ -461,7 +486,7 @@ export default function App(): JSX.Element {
                   <div className="flex items-center space-x-2.5">
                     <button
                       type="button"
-                      onClick={() => setIsAddModalOpen(true)}
+                      onClick={() => handleOpenAddEndpoint()}
                       className="tactile-btn flex items-center space-x-1.5 px-3 py-2 rounded-lg text-xs font-mono text-gray-300 hover:text-white border border-surface-border cursor-pointer transition-all"
                     >
                       <Plus className="w-3.5 h-3.5 text-gray-400" />
@@ -514,6 +539,8 @@ export default function App(): JSX.Element {
                           key={source.id}
                           source={source}
                           endpoints={endpoints}
+                          onAddEndpointClick={handleOpenAddEndpoint}
+                          onDeleteClick={handleDeleteSource}
                         />
                       ))}
                     </div>
@@ -553,9 +580,14 @@ export default function App(): JSX.Element {
                 {/* Modals */}
                 <AddEndpointModal
                   isOpen={isAddModalOpen}
-                  onClose={() => setIsAddModalOpen(false)}
+                  onClose={() => {
+                    setIsAddModalOpen(false);
+                    setTargetAddEndpointSource(null);
+                  }}
                   onSubmit={handleCreateEndpoint}
                   workspaceName={activeWorkspace?.name || "Workspace"}
+                  targetSource={targetAddEndpointSource}
+                  sources={apiSources}
                 />
 
                 <RegisterSourceModal

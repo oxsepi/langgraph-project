@@ -8,8 +8,10 @@ import pytest
 
 from langgraph_project.api.app import app
 from langgraph_project.api.routes.workspaces import (
+    create_source_endpoint,
     create_workspace_rule,
     create_workspace_source,
+    delete_api_source,
     list_safety_rules,
     list_workspace_endpoints,
     list_workspace_sources,
@@ -18,6 +20,7 @@ from langgraph_project.api.routes.workspaces import (
 from langgraph_project.api.schemas import (
     AuthConfigInput,
     CreateAPISourceRequest,
+    CreateEndpointRequest,
     EndpointInput,
     ParameterInput,
     RuleInput,
@@ -236,4 +239,41 @@ def test_create_workspace_rule():
     assert resp.metric == "temp_c"
     assert resp.threshold == 85.0
     assert resp.severity == "WARNING"
+    assert mock_session.commit.called
+
+
+def test_create_source_endpoint():
+    """Verify creating an endpoint directly attached to an API source."""
+    mock_session = MagicMock()
+    source_id = uuid.uuid4()
+    source = APISource(id=source_id, workspace_id=uuid.uuid4(), name="API Ninjas", base_url="https://api.api-ninjas.com")
+    mock_session.scalars.return_value.first.return_value = source
+
+    payload = CreateEndpointRequest(
+        operation_key="get_inflation_rate",
+        name="Inflation Rate",
+        http_method="GET",
+        path="/v1/inflation",
+        parameters=[ParameterInput(name="country", location="query", data_type="string", is_required=True)],
+    )
+
+    resp = create_source_endpoint(source_id=source_id, payload=payload, session=mock_session)
+    assert resp.operation_key == "get_inflation_rate"
+    assert resp.api_source_id == source_id
+    assert resp.path == "/v1/inflation"
+    assert mock_session.commit.called
+
+
+def test_delete_api_source():
+    """Verify deleting an API source and cascading to its related items."""
+    mock_session = MagicMock()
+    source_id = uuid.uuid4()
+    source = APISource(id=source_id, workspace_id=uuid.uuid4(), name="API Ninjas", base_url="https://api.api-ninjas.com")
+    mock_session.scalars.return_value.first.return_value = source
+    mock_session.scalars.return_value.all.return_value = []
+
+    res = delete_api_source(source_id=source_id, session=mock_session)
+    assert res["status"] == "deleted"
+    assert res["name"] == "API Ninjas"
+    assert mock_session.delete.called
     assert mock_session.commit.called

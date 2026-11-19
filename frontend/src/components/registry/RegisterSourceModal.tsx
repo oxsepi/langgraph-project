@@ -66,8 +66,27 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
 
   if (!isOpen) return null;
 
-  const loadPreset = (type: "openweather" | "rig_telemetry" | "open_meteo") => {
-    if (type === "openweather") {
+  const loadPreset = (type: "openweather" | "rig_telemetry" | "open_meteo" | "api_ninjas") => {
+    if (type === "api_ninjas") {
+      setSourceName("API Ninjas Financial");
+      setBaseUrl("https://api.api-ninjas.com");
+      setVersion("v1");
+      setDescription("High performance financial market and stock quote API.");
+      setAuthType("api_key");
+      setPlacement("header");
+      setHeaderName("X-Api-Key");
+      setSecretRef("NINJAS_API_KEY");
+      setSecretKey("habVGzyppTqcOCUjDkCUrGhhQxRvGb4grW4wl49O");
+      setOperationKey("get_current_stock_price");
+      setEndpointName("Stock Price Real-time Telemetry");
+      setHttpMethod("GET");
+      setEndpointPath("/v1/stockprice");
+      setEndpointDesc("Fetch live stock price and trading volume for a ticker symbol (e.g. AAPL, TSLA).");
+      setParam1Name("ticker");
+      setParam1Type("string");
+      setParam1Required(true);
+      setEnableRule(false);
+    } else if (type === "openweather") {
       setSourceName("OpenWeatherMap Live API");
       setBaseUrl("https://api.openweathermap.org");
       setVersion("v2.5");
@@ -235,6 +254,13 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
           <Sparkles className="w-4 h-4 text-brand-400 shrink-0 ml-1" />
           <span className="text-[11px] font-mono text-gray-400 shrink-0">Quick Presets:</span>
           <div className="flex items-center space-x-1.5 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => loadPreset("api_ninjas")}
+              className="text-[10px] font-mono px-2 py-1 rounded bg-brand-500/20 hover:bg-brand-500/30 text-brand-300 border border-brand-500/40 cursor-pointer transition-colors font-bold"
+            >
+              API Ninjas (Stock)
+            </button>
             <button
               type="button"
               onClick={() => loadPreset("openweather")}

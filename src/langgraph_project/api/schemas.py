@@ -59,6 +59,7 @@ class WorkspaceItemResponse(BaseModel):
 class EndpointItemResponse(BaseModel):
     """Endpoint detail summary for workspace inspection."""
     id: uuid.UUID
+    api_source_id: uuid.UUID | None = None
     operation_key: str
     name: str
     description: str | None = None
@@ -74,6 +75,7 @@ class CreateEndpointRequest(BaseModel):
     description: str | None = None
     http_method: str = Field(default="GET")
     path: str = Field(default="/")
+    parameters: list[ParameterInput] = Field(default_factory=list)
 
 
 class AuthConfigInput(BaseModel):

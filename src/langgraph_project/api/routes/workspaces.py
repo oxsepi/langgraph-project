@@ -317,6 +317,7 @@ def list_workspace_endpoints(
         results.append(
             EndpointItemResponse(
                 id=ep.id,
+                api_source_id=ep.api_source_id,
                 operation_key=ep.operation_key,
                 name=ep.name,
                 description=ep.description,
@@ -385,8 +386,9 @@ def create_workspace_endpoint(
 
     endpoint_path = payload.path if payload.path.startswith("/") else f"/{payload.path}"
 
+    version_id = uuid.uuid4()
     version = APIEndpointVersion(
-        id=uuid.uuid4(),
+        id=version_id,
         endpoint_id=ep_id,
         version_number=1,
         http_method=method,
@@ -394,10 +396,26 @@ def create_workspace_endpoint(
         is_active=True,
     )
     session.add(version)
+    session.flush()
+
+    for param in payload.parameters:
+        param_record = APIParameter(
+            id=uuid.uuid4(),
+            endpoint_version_id=version_id,
+            name=param.name.strip(),
+            location=param.location,
+            data_type=param.data_type,
+            is_required=param.is_required,
+            default_value=param.default_value,
+            description=param.description,
+        )
+        session.add(param_record)
+
     session.commit()
 
     return EndpointItemResponse(
         id=ep_id,
+        api_source_id=source.id,
         operation_key=endpoint.operation_key,
         name=endpoint.name,
         description=endpoint.description,
@@ -405,6 +423,172 @@ def create_workspace_endpoint(
         path=version.path,
         is_enabled=endpoint.is_enabled,
     )
+
+
+@router.post(
+    "/sources/{source_id}/endpoints",
+    response_model=EndpointItemResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_source_endpoint(
+    source_id: uuid.UUID,
+    payload: CreateEndpointRequest,
+    session: Session = Depends(get_db_session),
+) -> EndpointItemResponse:
+    """Register a new API endpoint directly under a specific API source."""
+    source = session.scalars(select(APISource).where(APISource.id == source_id)).first()
+    if not source:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"API Source '{source_id}' not found.",
+        )
+
+    ep_id = uuid.uuid4()
+    endpoint = APIEndpoint(
+        id=ep_id,
+        api_source_id=source_id,
+        operation_key=payload.operation_key.strip(),
+        name=payload.name.strip(),
+        description=payload.description.strip() if payload.description else f"Endpoint {payload.name}",
+        is_enabled=True,
+    )
+    session.add(endpoint)
+    session.flush()
+
+    method = payload.http_method.upper() if payload.http_method else "GET"
+    if method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+        method = "GET"
+    endpoint_path = payload.path.strip()
+    if not endpoint_path.startswith("/"):
+        endpoint_path = f"/{endpoint_path}"
+
+    version_id = uuid.uuid4()
+    version = APIEndpointVersion(
+        id=version_id,
+        endpoint_id=ep_id,
+        version_number=1,
+        http_method=method,
+        path=endpoint_path,
+        is_active=True,
+    )
+    session.add(version)
+    session.flush()
+
+    for param in payload.parameters:
+        param_record = APIParameter(
+            id=uuid.uuid4(),
+            endpoint_version_id=version_id,
+            name=param.name.strip(),
+            location=param.location,
+            data_type=param.data_type,
+            is_required=param.is_required,
+            default_value=param.default_value,
+            description=param.description,
+        )
+        session.add(param_record)
+
+    session.commit()
+
+    return EndpointItemResponse(
+        id=ep_id,
+        api_source_id=source_id,
+        operation_key=endpoint.operation_key,
+        name=endpoint.name,
+        description=endpoint.description,
+        http_method=version.http_method,
+        path=version.path,
+        is_enabled=endpoint.is_enabled,
+    )
+
+
+@router.delete(
+    "/sources/{source_id}",
+    status_code=status.HTTP_200_OK,
+)
+def delete_api_source(
+    source_id: uuid.UUID,
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Delete an API source, its endpoints, auth configs, and executions."""
+    from langgraph_project.database.models.api_execution import APIExecution
+    from langgraph_project.database.models.raw_payload import RawPayload
+
+    source = session.scalars(select(APISource).where(APISource.id == source_id)).first()
+    if not source:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"API Source '{source_id}' not found.",
+        )
+
+    workspace_id = source.workspace_id
+    source_name = source.name
+
+    # 1. Find all endpoints for this source
+    endpoints = session.scalars(select(APIEndpoint).where(APIEndpoint.api_source_id == source_id)).all()
+    for ep in endpoints:
+        versions = session.scalars(select(APIEndpointVersion).where(APIEndpointVersion.endpoint_id == ep.id)).all()
+        for v in versions:
+            executions = session.scalars(select(APIExecution).where(APIExecution.endpoint_version_id == v.id)).all()
+            for ex in executions:
+                session.query(RawPayload).filter(RawPayload.api_execution_id == ex.id).delete()
+                session.delete(ex)
+            session.query(APIParameter).filter(APIParameter.endpoint_version_id == v.id).delete()
+            session.delete(v)
+        session.delete(ep)
+
+    # 2. Delete Auth config
+    session.query(APIAuthConfig).filter(APIAuthConfig.api_source_id == source_id).delete()
+
+    # 3. Delete Source
+    session.delete(source)
+
+    # 4. Record Audit Event
+    audit = AuditEvent(
+        id=uuid.uuid4(),
+        workspace_id=workspace_id,
+        actor_type="user",
+        event_category="api_registry",
+        severity="WARNING",
+        action="delete_source",
+        details={"source_id": str(source_id), "source_name": source_name},
+    )
+    session.add(audit)
+    session.commit()
+
+    return {"status": "deleted", "source_id": str(source_id), "name": source_name}
+
+
+@router.delete(
+    "/endpoints/{endpoint_id}",
+    status_code=status.HTTP_200_OK,
+)
+def delete_endpoint(
+    endpoint_id: uuid.UUID,
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Delete a specific API endpoint and its versions/parameters."""
+    from langgraph_project.database.models.api_execution import APIExecution
+    from langgraph_project.database.models.raw_payload import RawPayload
+
+    endpoint = session.scalars(select(APIEndpoint).where(APIEndpoint.id == endpoint_id)).first()
+    if not endpoint:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Endpoint '{endpoint_id}' not found.",
+        )
+
+    versions = session.scalars(select(APIEndpointVersion).where(APIEndpointVersion.endpoint_id == endpoint.id)).all()
+    for v in versions:
+        executions = session.scalars(select(APIExecution).where(APIExecution.endpoint_version_id == v.id)).all()
+        for ex in executions:
+            session.query(RawPayload).filter(RawPayload.api_execution_id == ex.id).delete()
+            session.delete(ex)
+        session.query(APIParameter).filter(APIParameter.endpoint_version_id == v.id).delete()
+        session.delete(v)
+
+    session.delete(endpoint)
+    session.commit()
+    return {"status": "deleted", "endpoint_id": str(endpoint_id), "name": endpoint.name}
 
 
 
