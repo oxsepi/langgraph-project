@@ -1,14 +1,23 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Header } from "./components/layout/Header";
 import { Navbar, TabType } from "./components/layout/Navbar";
+import { PromptConsole } from "./components/operation/PromptConsole";
+import { SafetyAlertBanner } from "./components/operation/SafetyAlertBanner";
+import {
+  LiveExecutionStepper,
+  ExecutionTraceStep,
+} from "./components/operation/LiveExecutionStepper";
+import { FinalResponseCard } from "./components/operation/FinalResponseCard";
 import { HealthStatus, WorkspaceItem, EndpointItem } from "./types/workspace";
-import { SafetyRule } from "./types/rules";
+import { SafetyRule, SafetyAlert } from "./types/rules";
+import { AgentStreamEvent } from "./types/agent";
 import {
   fetchHealth,
   fetchWorkspaces,
   fetchWorkspaceEndpoints,
   fetchSafetyRules,
 } from "./api/client";
+import { streamAgentQuery } from "./api/stream";
 import { Terminal, Layers, ShieldCheck, Database, Info } from "lucide-react";
 
 export default function App(): JSX.Element {
@@ -20,6 +29,18 @@ export default function App(): JSX.Element {
   const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
   const [safetyRules, setSafetyRules] = useState<SafetyRule[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+
+  // Operational State for Mission Deck
+  const [prompt, setPrompt] = useState(
+    "Find coordinates of Ilam and fetch its live weather."
+  );
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [executionSteps, setExecutionSteps] = useState<ExecutionTraceStep[]>([]);
+  const [finalResponse, setFinalResponse] = useState<string>("");
+  const [alerts, setAlerts] = useState<SafetyAlert[]>([]);
+  const [hasCriticalViolation, setHasCriticalViolation] = useState(false);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // Fetch telemetry and health
   const refreshHealth = useCallback(async () => {
@@ -91,6 +112,151 @@ export default function App(): JSX.Element {
     };
   }, [selectedWorkspaceId]);
 
+  // Execute Agent Query via Server-Sent Events (SSE)
+  const handleExecuteQuery = async () => {
+    if (!prompt.trim() || !selectedWorkspaceId || isStreaming) return;
+
+    // Reset previous execution state
+    setExecutionSteps([]);
+    setFinalResponse("");
+    setAlerts([]);
+    setHasCriticalViolation(false);
+    setIsStreaming(true);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    let stepCounter = 1;
+
+    try {
+      await streamAgentQuery(
+        { prompt, workspace_id: selectedWorkspaceId },
+        {
+          onEvent: (event: AgentStreamEvent) => {
+            const now = new Date().toLocaleTimeString();
+
+            if (event.event === "start") {
+              setExecutionSteps((prev) => [
+                ...prev,
+                {
+                  id: `step-${Date.now()}-${stepCounter}`,
+                  index: stepCounter++,
+                  type: "start",
+                  title: "Mission Initialized",
+                  detail: `Prompt dispatched: "${event.prompt}"`,
+                  timestamp: now,
+                },
+              ]);
+            } else if (event.event === "tool_call") {
+              setExecutionSteps((prev) => [
+                ...prev,
+                {
+                  id: `step-${Date.now()}-${stepCounter}`,
+                  index: stepCounter++,
+                  type: "tool_call",
+                  title: `Tool Invocated: ${event.tool}`,
+                  toolName: event.tool,
+                  args: event.args,
+                  timestamp: now,
+                },
+              ]);
+            } else if (event.event === "tool_result") {
+              if (event.alerts && event.alerts.length > 0) {
+                setAlerts((prev) => [...prev, ...event.alerts]);
+              }
+              if (event.has_critical_violation) {
+                setHasCriticalViolation(true);
+              }
+
+              setExecutionSteps((prev) => [
+                ...prev,
+                {
+                  id: `step-${Date.now()}-${stepCounter}`,
+                  index: stepCounter++,
+                  type: "tool_result",
+                  title: `Result Received: ${event.tool_name || "Tool"}`,
+                  toolName: event.tool_name || undefined,
+                  output: event.tool_output,
+                  alerts: event.alerts,
+                  hasCriticalViolation: event.has_critical_violation,
+                  timestamp: now,
+                },
+              ]);
+            } else if (event.event === "ai_message") {
+              setFinalResponse(event.content);
+              setExecutionSteps((prev) => [
+                ...prev,
+                {
+                  id: `step-${Date.now()}-${stepCounter}`,
+                  index: stepCounter++,
+                  type: "ai_thought",
+                  title: "Model Synthesis / Reasoning",
+                  detail: event.content,
+                  timestamp: now,
+                },
+              ]);
+            } else if (event.event === "completed") {
+              setExecutionSteps((prev) => [
+                ...prev,
+                {
+                  id: `step-${Date.now()}-${stepCounter}`,
+                  index: stepCounter++,
+                  type: "completed",
+                  title: "Execution Completed",
+                  detail: "All graph cycles and tools resolved successfully.",
+                  timestamp: now,
+                },
+              ]);
+            } else if (event.event === "error") {
+              setExecutionSteps((prev) => [
+                ...prev,
+                {
+                  id: `step-${Date.now()}-${stepCounter}`,
+                  index: stepCounter++,
+                  type: "error",
+                  title: "Execution Error",
+                  detail: event.message,
+                  timestamp: now,
+                },
+              ]);
+            }
+          },
+          onError: (err) => {
+            console.error("Stream execution error:", err);
+            setExecutionSteps((prev) => [
+              ...prev,
+              {
+                id: `step-${Date.now()}-${stepCounter}`,
+                index: stepCounter++,
+                type: "error",
+                title: "Transport / Network Error",
+                detail: err.message,
+                timestamp: new Date().toLocaleTimeString(),
+              },
+            ]);
+            setIsStreaming(false);
+          },
+          onFinish: () => {
+            setIsStreaming(false);
+            refreshHealth();
+          },
+        },
+        controller.signal
+      );
+    } catch (err) {
+      console.error("Streaming trigger error:", err);
+      setIsStreaming(false);
+    }
+  };
+
+  const handleAbortStream = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsStreaming(false);
+  };
+
   const activeWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId);
 
   return (
@@ -129,17 +295,17 @@ export default function App(): JSX.Element {
             {/* Mission Operations Deck */}
             {activeTab === "operation" && (
               <div className="flex-1 flex flex-col space-y-6">
-                {/* Tactical Status Banner */}
-                <div className="tactile-convex p-5 rounded-xl border border-surface-border flex items-center justify-between">
+                {/* 1. Tactical Status & Workspace Meta */}
+                <div className="tactile-convex p-4 rounded-xl border border-surface-border flex items-center justify-between">
                   <div className="flex items-center space-x-3">
-                    <div className="w-9 h-9 rounded-lg tactile-concave flex items-center justify-center text-brand-400 border border-brand-500/20">
-                      <Terminal className="w-5 h-5" />
+                    <div className="w-8 h-8 rounded-lg tactile-concave flex items-center justify-center text-brand-400 border border-brand-500/20">
+                      <Terminal className="w-4 h-4" />
                     </div>
                     <div>
-                      <h2 className="text-sm font-bold text-white font-mono tracking-wide">
+                      <h2 className="text-xs font-bold text-white font-mono tracking-wide uppercase">
                         OPERATIONS MISSION DECK
                       </h2>
-                      <p className="text-xs text-gray-400 font-mono">
+                      <p className="text-[11px] text-gray-400 font-mono">
                         Active Workspace:{" "}
                         <span className="text-brand-300 font-semibold">
                           {activeWorkspace?.name || "None"}
@@ -160,33 +326,34 @@ export default function App(): JSX.Element {
                   </div>
                 </div>
 
-                {/* Placeholder for Task 4.4 Operation Components */}
-                <div className="flex-1 tactile-concave rounded-xl border border-surface-border p-8 flex flex-col items-center justify-center text-center">
-                  <div className="w-12 h-12 rounded-xl tactile-convex flex items-center justify-center text-brand-400 border border-brand-500/30 mb-4">
-                    <Terminal className="w-6 h-6" />
-                  </div>
-                  <h3 className="text-base font-bold text-white mb-2 font-mono">
-                    Ready for Task 4.4: Operation Console & Live Stepper
-                  </h3>
-                  <p className="text-xs text-gray-400 max-w-lg mb-6 leading-relaxed font-mono">
-                    The App Shell, Navigation, and dynamic backend telemetry are active.
-                    Next step: Mounting the Live Execution Stepper, Prompt Console, and Safety Alert Banner.
-                  </p>
-                  <div className="grid grid-cols-3 gap-4 max-w-xl w-full text-left text-xs font-mono">
-                    <div className="p-3 rounded-lg tactile-convex-sm border border-surface-border">
-                      <p className="text-gray-400 font-semibold mb-1">Endpoints</p>
-                      <p className="text-white text-sm">{endpoints.length} Active</p>
-                    </div>
-                    <div className="p-3 rounded-lg tactile-convex-sm border border-surface-border">
-                      <p className="text-gray-400 font-semibold mb-1">Safety Rules</p>
-                      <p className="text-white text-sm">{safetyRules.length} Configured</p>
-                    </div>
-                    <div className="p-3 rounded-lg tactile-convex-sm border border-surface-border">
-                      <p className="text-gray-400 font-semibold mb-1">Model Link</p>
-                      <p className="text-emerald-400 text-sm">LM Studio (Local)</p>
-                    </div>
-                  </div>
-                </div>
+                {/* 2. Safety Alert Banner */}
+                <SafetyAlertBanner
+                  alerts={alerts}
+                  hasCriticalViolation={hasCriticalViolation}
+                />
+
+                {/* 3. Prompt Directive Console */}
+                <PromptConsole
+                  prompt={prompt}
+                  onChangePrompt={setPrompt}
+                  onSubmit={handleExecuteQuery}
+                  onAbort={handleAbortStream}
+                  isStreaming={isStreaming}
+                  disabled={!selectedWorkspaceId}
+                />
+
+                {/* 4. Live Execution Stepper (ReAct Graph Trace) */}
+                <LiveExecutionStepper
+                  steps={executionSteps}
+                  isStreaming={isStreaming}
+                />
+
+                {/* 5. Final Answer / Response Card */}
+                <FinalResponseCard
+                  response={finalResponse}
+                  isStreaming={isStreaming}
+                  hasAlerts={alerts.length > 0}
+                />
               </div>
             )}
 
@@ -209,7 +376,7 @@ export default function App(): JSX.Element {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {endpoints.map((ep) => (
                     <div
                       key={ep.id}
@@ -261,7 +428,7 @@ export default function App(): JSX.Element {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {safetyRules.map((rule) => (
                     <div
                       key={rule.rule_id}
