@@ -8,6 +8,7 @@ import {
   ExecutionTraceStep,
 } from "./components/operation/LiveExecutionStepper";
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
+import { AgentPersonaCard } from "./components/operation/AgentPersonaCard";
 import { AddEndpointModal } from "./components/registry/AddEndpointModal";
 import { EditEndpointModal } from "./components/registry/EditEndpointModal";
 import { APISourceCard } from "./components/registry/APISourceCard";
@@ -36,6 +37,7 @@ import {
   deleteAPISource,
   deleteEndpoint,
   updateEndpoint,
+  updateWorkspace,
   fetchAuditEvents,
   fetchAgentRuns,
 } from "./api/client";
@@ -403,6 +405,17 @@ export default function App(): JSX.Element {
     ]);
   };
 
+  const handleUpdateWorkspacePrompt = async (prompt: string) => {
+    if (!selectedWorkspaceId) return;
+    const updated = await updateWorkspace(selectedWorkspaceId, {
+      system_prompt: prompt.trim() || null,
+    });
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === updated.id ? { ...w, system_prompt: updated.system_prompt } : w))
+    );
+    await loadAuditData();
+  };
+
   const handleOpenAddEndpoint = (source?: APISourceItem) => {
     setTargetAddEndpointSource(source || null);
     setIsAddModalOpen(true);
@@ -477,13 +490,19 @@ export default function App(): JSX.Element {
                   </div>
                 </div>
 
-                {/* 2. Safety Alert Banner */}
+                {/* 2. Agent Persona & System Directives */}
+                <AgentPersonaCard
+                  workspace={activeWorkspace}
+                  onSavePrompt={handleUpdateWorkspacePrompt}
+                />
+
+                {/* 3. Safety Alert Banner */}
                 <SafetyAlertBanner
                   alerts={alerts}
                   hasCriticalViolation={hasCriticalViolation}
                 />
 
-                {/* 3. Prompt Directive Console */}
+                {/* 4. Prompt Directive Console */}
                 <PromptConsole
                   prompt={prompt}
                   onChangePrompt={setPrompt}
