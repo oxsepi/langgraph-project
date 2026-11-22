@@ -4,6 +4,7 @@ import {
   UpdateWorkspacePayload,
   EndpointItem,
   CreateEndpointPayload,
+  UpdateEndpointPayload,
   APISourceItem,
   CreateAPISourcePayload,
   RuleInputPayload,
@@ -145,7 +146,7 @@ export async function deleteEndpoint(endpointId: string): Promise<{ status: stri
 
 export async function updateEndpoint(
   endpointId: string,
-  payload: Partial<CreateEndpointPayload>
+  payload: UpdateEndpointPayload
 ): Promise<EndpointItem> {
   const res = await fetch(`${BASE_URL}/endpoints/${endpointId}`, {
     method: "PUT",

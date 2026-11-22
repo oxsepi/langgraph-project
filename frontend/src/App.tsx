@@ -8,7 +8,6 @@ import {
   ExecutionTraceStep,
 } from "./components/operation/LiveExecutionStepper";
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
-import { EndpointCard } from "./components/registry/EndpointCard";
 import { AddEndpointModal } from "./components/registry/AddEndpointModal";
 import { EditEndpointModal } from "./components/registry/EditEndpointModal";
 import { APISourceCard } from "./components/registry/APISourceCard";
@@ -19,6 +18,7 @@ import {
   WorkspaceItem,
   EndpointItem,
   CreateEndpointPayload,
+  UpdateEndpointPayload,
   APISourceItem,
   CreateAPISourcePayload,
 } from "./types/workspace";
@@ -362,10 +362,20 @@ export default function App(): JSX.Element {
 
   const handleUpdateEndpoint = async (
     endpointId: string,
-    payload: Partial<CreateEndpointPayload>
+    payload: UpdateEndpointPayload
   ) => {
     if (!selectedWorkspaceId) return;
     await updateEndpoint(endpointId, payload);
+    await Promise.all([
+      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+      loadSourcesData(selectedWorkspaceId),
+      loadAuditData(),
+    ]);
+  };
+
+  const handleToggleEndpoint = async (endpoint: EndpointItem, enabled: boolean) => {
+    if (!selectedWorkspaceId) return;
+    await updateEndpoint(endpoint.id, { is_enabled: enabled });
     await Promise.all([
       fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
       loadSourcesData(selectedWorkspaceId),
@@ -577,41 +587,7 @@ export default function App(): JSX.Element {
                           onDeleteClick={handleDeleteSource}
                           onEditEndpoint={handleOpenEditEndpoint}
                           onDeleteEndpoint={handleDeleteEndpoint}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Section 2: All Mounted Tool Endpoints */}
-                <div className="flex flex-col space-y-3 pt-2">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-2">
-                      <Layers className="w-4 h-4 text-emerald-400" />
-                      <h3 className="text-xs font-bold text-white font-mono tracking-wider uppercase">
-                        Mounted Agent Tool Endpoints
-                      </h3>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-surface-subtle text-emerald-400 border border-surface-border">
-                        {endpoints.length} Active Tools
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-mono text-gray-500">
-                      Available to LLM ReAct Tool Calling Loop
-                    </span>
-                  </div>
-
-                  {endpoints.length === 0 ? (
-                    <div className="tactile-concave rounded-xl border border-surface-border p-6 flex flex-col items-center justify-center text-center text-gray-500 font-mono">
-                      <p className="text-xs mb-2">No active tool endpoints mounted.</p>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {endpoints.map((ep) => (
-                        <EndpointCard
-                          key={ep.id}
-                          endpoint={ep}
-                          onEdit={handleOpenEditEndpoint}
-                          onDelete={handleDeleteEndpoint}
+                          onToggleEndpoint={handleToggleEndpoint}
                         />
                       ))}
                     </div>

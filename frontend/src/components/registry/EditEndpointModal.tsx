@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from "react";
 import { X, Pencil, AlertCircle, Loader2 } from "lucide-react";
-import { EndpointItem, CreateEndpointPayload } from "../../types/workspace";
+import { EndpointItem, UpdateEndpointPayload } from "../../types/workspace";
 
 interface EditEndpointModalProps {
   isOpen: boolean;
   onClose: () => void;
   endpoint: EndpointItem | null;
   workspaceName: string;
-  onSubmit: (endpointId: string, payload: Partial<CreateEndpointPayload>) => Promise<void>;
+  onSubmit: (endpointId: string, payload: UpdateEndpointPayload) => Promise<void>;
 }
 
 export const EditEndpointModal: React.FC<EditEndpointModalProps> = ({
@@ -51,7 +51,7 @@ export const EditEndpointModal: React.FC<EditEndpointModalProps> = ({
     setIsSubmitting(true);
     setError(null);
     try {
-      const payload: Partial<CreateEndpointPayload> = {
+      const payload: UpdateEndpointPayload = {
         operation_key: operationKey.trim(),
         name: name.trim(),
         http_method: httpMethod,

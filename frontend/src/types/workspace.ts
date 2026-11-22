@@ -31,6 +31,17 @@ export interface CreateEndpointPayload {
   http_method: string;
   path: string;
   source_id?: string;
+  is_enabled?: boolean;
+  parameters?: ParameterDefinition[];
+}
+
+export interface UpdateEndpointPayload {
+  operation_key?: string;
+  name?: string;
+  description?: string;
+  http_method?: string;
+  path?: string;
+  is_enabled?: boolean;
   parameters?: ParameterDefinition[];
 }
 
