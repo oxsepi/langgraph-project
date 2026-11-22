@@ -20,6 +20,7 @@ from langgraph_project.api.schemas import (
 )
 from langgraph_project.application.agent_tools import load_workspace_tools
 from langgraph_project.application.api_execution_service import APIExecutionService
+from langgraph_project.application.conversation_service import ConversationMemoryService
 from langgraph_project.database.connection import session_scope
 from langgraph_project.database.models.agent_run import AgentRun, AgentRunStep
 from langgraph_project.database.models.audit_event import AuditEvent
@@ -53,6 +54,7 @@ def save_agent_run_and_audit(
     final_response: str | None,
     latency_ms: float | None = None,
     error_message: str | None = None,
+    session_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """Persist an agent execution run, its individual steps, and corresponding audit events."""
     try:
@@ -70,6 +72,7 @@ def save_agent_run_and_audit(
             run = AgentRun(
                 id=run_id,
                 workspace_id=workspace_id,
+                session_id=session_id,
                 prompt=prompt,
                 status=run_status,
                 total_steps=len(steps_data),
@@ -253,15 +256,26 @@ def execute_agent_query(
         ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
         system_prompt = (ws.system_prompt if (ws and ws.system_prompt) else DEFAULT_SYSTEM_PROMPT)
 
+        recent_messages, older_summary = ConversationMemoryService.get_session_history(
+            session=session,
+            workspace_id=request.workspace_id,
+            session_id=request.session_id,
+            max_recent_turns=5,
+        )
+
+        effective_system_prompt = system_prompt
+        if older_summary:
+            effective_system_prompt += f"\n\nContext summary of earlier messages in this conversation:\n{older_summary}"
+
         graph = build_agent_graph(
             model=chat_model,
             tools=tools,
-            system_prompt=system_prompt,
+            system_prompt=effective_system_prompt,
             rules_by_metric=safety_rules,
         )
 
         initial_state = {
-            "messages": [HumanMessage(content=request.prompt)],
+            "messages": list(recent_messages) + [HumanMessage(content=request.prompt)],
             "workspace_id": request.workspace_id,
         }
 
@@ -277,6 +291,7 @@ def execute_agent_query(
             final_response=None,
             latency_ms=latency,
             error_message=str(exc),
+            session_id=request.session_id,
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -328,11 +343,13 @@ def execute_agent_query(
         has_critical=has_crit,
         final_response=final_answer,
         latency_ms=latency,
+        session_id=request.session_id,
     )
 
     return AgentQueryResponse(
         answer=final_answer or "Agent completed reasoning without final text.",
         workspace_id=request.workspace_id,
+        session_id=request.session_id,
         steps=steps,
         alerts=alerts,
         has_critical_violation=has_crit,
@@ -343,10 +360,12 @@ def generate_agent_events(
     graph: Any,
     initial_state: dict[str, Any],
     workspace_id: uuid.UUID,
+    session_id: uuid.UUID | None = None,
+    prompt: str = "",
 ) -> Generator[str, None, None]:
     """Yield Server-Sent Events (SSE) representing agent execution steps and persist observability logs."""
-    prompt_str = initial_state["messages"][0].content
-    yield f"data: {json.dumps({'event': 'start', 'prompt': prompt_str, 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
+    prompt_str = prompt or (initial_state["messages"][-1].content if initial_state.get("messages") else "")
+    yield f"data: {json.dumps({'event': 'start', 'prompt': prompt_str, 'workspace_id': str(workspace_id), 'session_id': str(session_id) if session_id else None}, ensure_ascii=False)}\n\n"
 
     start_time = time.perf_counter()
     collected_steps: list[dict[str, Any]] = []
@@ -469,9 +488,10 @@ def generate_agent_events(
             has_critical=has_critical_violation,
             final_response=last_ai_content or "Execution completed.",
             latency_ms=latency,
+            session_id=session_id,
         )
 
-        yield f"data: {json.dumps({'event': 'completed', 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
+        yield f"data: {json.dumps({'event': 'completed', 'workspace_id': str(workspace_id), 'session_id': str(session_id) if session_id else None}, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
     except Exception as exc:
         latency = (time.perf_counter() - start_time) * 1000.0
@@ -484,6 +504,7 @@ def generate_agent_events(
             final_response=None,
             latency_ms=latency,
             error_message=str(exc),
+            session_id=session_id,
         )
         err_payload = {"event": "error", "message": str(exc)}
         yield f"data: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
@@ -508,19 +529,36 @@ def stream_agent_query(
     ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
     system_prompt = (ws.system_prompt if (ws and ws.system_prompt) else DEFAULT_SYSTEM_PROMPT)
 
+    recent_messages, older_summary = ConversationMemoryService.get_session_history(
+        session=session,
+        workspace_id=request.workspace_id,
+        session_id=request.session_id,
+        max_recent_turns=5,
+    )
+
+    effective_system_prompt = system_prompt
+    if older_summary:
+        effective_system_prompt += f"\n\nContext summary of earlier messages in this conversation:\n{older_summary}"
+
     graph = build_agent_graph(
         model=chat_model,
         tools=tools,
-        system_prompt=system_prompt,
+        system_prompt=effective_system_prompt,
         rules_by_metric=safety_rules,
     )
 
     initial_state = {
-        "messages": [HumanMessage(content=request.prompt)],
+        "messages": list(recent_messages) + [HumanMessage(content=request.prompt)],
         "workspace_id": request.workspace_id,
     }
 
     return StreamingResponse(
-        generate_agent_events(graph, initial_state, request.workspace_id),
+        generate_agent_events(
+            graph=graph,
+            initial_state=initial_state,
+            workspace_id=request.workspace_id,
+            session_id=request.session_id,
+            prompt=request.prompt,
+        ),
         media_type="text/event-stream",
     )
