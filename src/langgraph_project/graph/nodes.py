@@ -4,21 +4,24 @@ import json
 from typing import Any, Callable, Sequence
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
 from langgraph_project.graph.state import AgentState
 from langgraph_project.processing.rule_engine import RuleDefinition, RuleEvaluator
 
-
 def create_agent_node(
     model: BaseChatModel,
     tools: list[BaseTool],
+    system_prompt: str | None = None,
 ) -> Callable[[AgentState], dict[str, Any]]:
     model_with_tools = model.bind_tools(tools) if tools else model
 
     def agent_node(state: AgentState) -> dict[str, Any]:
-        messages = state["messages"]
+        messages = list(state.get("messages", []))
+        if system_prompt and system_prompt.strip():
+            if not messages or not isinstance(messages[0], SystemMessage):
+                messages = [SystemMessage(content=system_prompt.strip())] + messages
         response = model_with_tools.invoke(messages)
         return {"messages": [response]}
 

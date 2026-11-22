@@ -18,12 +18,13 @@ def build_agent_graph(
     model: BaseChatModel,
     tools: list[BaseTool],
     *,
+    system_prompt: str | None = None,
     rules_by_metric: dict[str, Sequence[RuleDefinition]] | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
 ):
     builder = StateGraph(AgentState)
 
-    builder.add_node("agent", create_agent_node(model, tools))
+    builder.add_node("agent", create_agent_node(model, tools, system_prompt=system_prompt))
     builder.add_node("tools", ToolNode(tools))
     builder.add_node("process_and_guard", create_data_guard_node(rules_by_metric))
 

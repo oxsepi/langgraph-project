@@ -26,10 +26,21 @@ from langgraph_project.database.models.audit_event import AuditEvent
 from langgraph_project.graph.builder import build_agent_graph
 from langgraph_project.graph.llm import get_local_chat_model
 from langgraph_project.database.models.metric_definition import MetricDefinition
+from langgraph_project.database.models.workspace import Workspace
 from langgraph_project.processing.rule_engine import RuleDefinition, RuleEvaluator
 from sqlalchemy import select
 
 router = APIRouter(prefix="/agent", tags=["Agent"])
+
+DEFAULT_SYSTEM_PROMPT = (
+    "You are an autonomous engineering and operations AI assistant. "
+    "You have access to dynamic API tools mounted to this workspace. "
+    "When answering questions, call the appropriate tools. "
+    "If a tool requires specific parameters (like cryptocurrency pairs, tickers, or dates), "
+    "format them appropriately (e.g. BTCUSDT, ETHUSDT for crypto trading pairs). "
+    "If a tool call returns an error, analyze the error message, correct your parameters, and retry. "
+    "Always provide concise, accurate, and structured insights based on real tool telemetry."
+)
 
 
 def save_agent_run_and_audit(
@@ -238,9 +249,13 @@ def execute_agent_query(
             execution_service=execution_service,
         )
 
+        ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
+        system_prompt = (ws.system_prompt if (ws and ws.system_prompt) else DEFAULT_SYSTEM_PROMPT)
+
         graph = build_agent_graph(
             model=chat_model,
             tools=tools,
+            system_prompt=system_prompt,
             rules_by_metric=safety_rules,
         )
 
@@ -489,9 +504,13 @@ def stream_agent_query(
         execution_service=execution_service,
     )
 
+    ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
+    system_prompt = (ws.system_prompt if (ws and ws.system_prompt) else DEFAULT_SYSTEM_PROMPT)
+
     graph = build_agent_graph(
         model=chat_model,
         tools=tools,
+        system_prompt=system_prompt,
         rules_by_metric=safety_rules,
     )
 
