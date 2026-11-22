@@ -3,7 +3,14 @@ export interface WorkspaceItem {
   name: string;
   slug: string;
   description: string | null;
+  system_prompt?: string | null;
   status: "active" | "suspended" | "archived" | string;
+}
+
+export interface UpdateWorkspacePayload {
+  name?: string;
+  description?: string;
+  system_prompt?: string | null;
 }
 
 export interface EndpointItem {

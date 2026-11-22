@@ -1,6 +1,7 @@
 import {
   HealthStatus,
   WorkspaceItem,
+  UpdateWorkspacePayload,
   EndpointItem,
   CreateEndpointPayload,
   APISourceItem,
@@ -153,6 +154,19 @@ export async function updateEndpoint(
   });
   return handleResponse<EndpointItem>(res);
 }
+
+export async function updateWorkspace(
+  workspaceId: string,
+  payload: UpdateWorkspacePayload
+): Promise<WorkspaceItem> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<WorkspaceItem>(res);
+}
+
 
 
 
