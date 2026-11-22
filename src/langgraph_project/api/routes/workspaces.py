@@ -358,9 +358,11 @@ def list_workspace_endpoints(
     workspace_id: uuid.UUID,
     session: Session = Depends(get_db_session),
 ) -> list[EndpointItemResponse]:
-    """List all active API endpoints accessible within the specified workspace."""
+    """List all API endpoints (both enabled and disabled) configured for this workspace."""
     repo = EndpointRepository(session)
-    endpoints = repo.list_available_by_workspace(workspace_id)
+    endpoints = repo.list_all_by_workspace(workspace_id)
+    if not isinstance(endpoints, list):
+        endpoints = repo.list_available_by_workspace(workspace_id)
 
     results: list[EndpointItemResponse] = []
     for ep in endpoints:

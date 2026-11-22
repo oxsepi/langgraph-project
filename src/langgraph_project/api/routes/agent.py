@@ -35,11 +35,12 @@ router = APIRouter(prefix="/agent", tags=["Agent"])
 DEFAULT_SYSTEM_PROMPT = (
     "You are an autonomous engineering and operations AI assistant. "
     "You have access to dynamic API tools mounted to this workspace. "
-    "When answering questions, call the appropriate tools. "
+    "When answering questions, call the appropriate tools. You may call multiple distinct tools if needed. "
     "If a tool requires specific parameters (like cryptocurrency pairs, tickers, or dates), "
     "format them appropriately (e.g. BTCUSDT, ETHUSDT for crypto trading pairs). "
-    "If a tool call returns an error, analyze the error message, correct your parameters, and retry. "
-    "Always provide concise, accurate, and structured insights based on real tool telemetry."
+    "If a tool call returns an error indicating that an endpoint requires a premium subscription or is unauthorized, "
+    "DO NOT repeat calls to that endpoint; explain the service restriction clearly to the user. "
+    "Never repeat identical tool calls that failed. Always synthesize your best answer based on the real telemetry received."
 )
 
 
@@ -264,7 +265,7 @@ def execute_agent_query(
             "workspace_id": request.workspace_id,
         }
 
-        final_state = graph.invoke(initial_state)
+        final_state = graph.invoke(initial_state, config={"recursion_limit": 25})
     except Exception as exc:
         latency = (time.perf_counter() - start_time) * 1000.0
         save_agent_run_and_audit(
@@ -355,7 +356,7 @@ def generate_agent_events(
     last_tools_results: list[dict[str, Any]] = []
 
     try:
-        for chunk in graph.stream(initial_state, stream_mode="updates"):
+        for chunk in graph.stream(initial_state, stream_mode="updates", config={"recursion_limit": 25}):
             for node_name, node_update in chunk.items():
                 if node_name == "agent":
                     messages = node_update.get("messages", [])
