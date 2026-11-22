@@ -406,30 +406,15 @@ class APIExecutionService:
 
         if isinstance(value, str):
             value = value.strip()
-            # 1. Alias / Mappings translation
+            # 1. Declarative alias / mapping translation
             aliases = rules.get("aliases") or rules.get("alias_map") or rules.get("mappings") or {}
             if isinstance(aliases, dict):
                 norm_lookup = {str(k).strip().casefold(): str(v).strip() for k, v in aliases.items()}
                 if value.casefold() in norm_lookup:
                     value = norm_lookup[value.casefold()]
 
-            # 2. Smart financial / pair normalization for ticker/symbol params
-            param_lower = parameter.name.casefold()
-            if param_lower in ("symbol", "pair", "ticker"):
-                common_pairs = {
-                    "eth": "ETHUSDT",
-                    "btc": "BTCUSDT",
-                    "sol": "SOLUSDT",
-                    "bnb": "BNBUSDT",
-                    "ada": "ADAUSDT",
-                    "xrp": "XRPUSDT",
-                    "doge": "DOGEUSDT",
-                }
-                if value.casefold() in common_pairs and "enum" not in rules:
-                    value = common_pairs[value.casefold()]
-
-            # 3. Uppercase conversion
-            if rules.get("auto_uppercase") or rules.get("uppercase") or param_lower in ("symbol", "pair", "ticker"):
+            # 2. Uppercase conversion if declaratively configured
+            if rules.get("auto_uppercase") or rules.get("uppercase"):
                 value = value.upper()
 
         kind = parameter.data_type

@@ -34,14 +34,22 @@ from sqlalchemy import select
 router = APIRouter(prefix="/agent", tags=["Agent"])
 
 DEFAULT_SYSTEM_PROMPT = (
-    "You are an autonomous engineering and operations AI assistant. "
+    "You are an autonomous engineering, operations, and telemetry AI assistant. "
     "You have access to dynamic API tools mounted to this workspace. "
-    "When answering questions, call the appropriate tools. You may call multiple distinct tools if needed. "
-    "If a tool requires specific parameters (like cryptocurrency pairs, tickers, or dates), "
-    "format them appropriately (e.g. BTCUSDT, ETHUSDT for crypto trading pairs). "
-    "If a tool call returns an error indicating that an endpoint requires a premium subscription or is unauthorized, "
-    "DO NOT repeat calls to that endpoint; explain the service restriction clearly to the user. "
-    "Never repeat identical tool calls that failed. Always synthesize your best answer based on the real telemetry received."
+    "When answering questions, call the appropriate tools. You may call multiple distinct tools if needed."
+)
+
+CORE_AGENT_DIRECTIVES = (
+    "\n\nCORE EXECUTION GUIDELINES:\n"
+    "1. Multi-Item & Multi-Query Directive:\n"
+    "   When the user asks for multiple items, entities, or metrics (e.g. multiple assets, cities, sensors, or parameters):\n"
+    "   - You MUST invoke tools for ALL requested items.\n"
+    "   - In your final response, you MUST synthesize and explicitly report the findings for EVERY requested item (using structured bullet points or tables).\n"
+    "   - NEVER report only the last tool result or omit earlier tool findings.\n"
+    "2. Error & Loop Prevention:\n"
+    "   - If a tool indicates that an endpoint requires a paid subscription or is unauthorized, explain the restriction clearly and do not retry.\n"
+    "   - Never repeat identical failing calls.\n"
+    "   - Always synthesize your best answer based on the real telemetry received."
 )
 
 
@@ -200,6 +208,7 @@ def _extract_steps_and_answer(messages: list[Any]) -> tuple[str, list[AgentStep]
     """Parse LangGraph messages history into structured steps and final answer."""
     steps: list[AgentStep] = []
     final_answer = ""
+    ai_thought_pieces: list[str] = []
 
     for msg in messages:
         if isinstance(msg, HumanMessage):
@@ -217,7 +226,10 @@ def _extract_steps_and_answer(messages: list[Any]) -> tuple[str, list[AgentStep]
             if msg.content:
                 content_str = str(msg.content)
                 steps.append(AgentStep(step_type="ai_thought", content=content_str))
-                final_answer = content_str
+                if not getattr(msg, "tool_calls", None):
+                    final_answer = content_str
+                else:
+                    ai_thought_pieces.append(content_str)
         elif isinstance(msg, ToolMessage):
             tool_out: Any = msg.content
             if isinstance(tool_out, str):
@@ -232,6 +244,9 @@ def _extract_steps_and_answer(messages: list[Any]) -> tuple[str, list[AgentStep]
                     tool_output=tool_out,
                 )
             )
+
+    if not final_answer and ai_thought_pieces:
+        final_answer = ai_thought_pieces[-1]
 
     return final_answer, steps
 
@@ -254,7 +269,8 @@ def execute_agent_query(
         )
 
         ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
-        system_prompt = (ws.system_prompt if (ws and ws.system_prompt) else DEFAULT_SYSTEM_PROMPT)
+        base_prompt = (ws.system_prompt.strip() if (ws and ws.system_prompt and ws.system_prompt.strip()) else DEFAULT_SYSTEM_PROMPT)
+        effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
 
         recent_messages, older_summary = ConversationMemoryService.get_session_history(
             session=session,
@@ -263,7 +279,6 @@ def execute_agent_query(
             max_recent_turns=5,
         )
 
-        effective_system_prompt = system_prompt
         if older_summary:
             effective_system_prompt += f"\n\nContext summary of earlier messages in this conversation:\n{older_summary}"
 
@@ -527,7 +542,8 @@ def stream_agent_query(
     )
 
     ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
-    system_prompt = (ws.system_prompt if (ws and ws.system_prompt) else DEFAULT_SYSTEM_PROMPT)
+    base_prompt = (ws.system_prompt.strip() if (ws and ws.system_prompt and ws.system_prompt.strip()) else DEFAULT_SYSTEM_PROMPT)
+    effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
 
     recent_messages, older_summary = ConversationMemoryService.get_session_history(
         session=session,
@@ -536,7 +552,6 @@ def stream_agent_query(
         max_recent_turns=5,
     )
 
-    effective_system_prompt = system_prompt
     if older_summary:
         effective_system_prompt += f"\n\nContext summary of earlier messages in this conversation:\n{older_summary}"
 

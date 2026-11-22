@@ -20,27 +20,24 @@ def test_parameter_auto_uppercase():
 
 def test_parameter_alias_mapping():
     spec = _ParameterSpec(
-        name="crypto",
+        name="unit",
         location="query",
         data_type="string",
         is_required=True,
         default_value=None,
-        validation_rules={"aliases": {"eth": "ETHUSDT", "اتریوم": "ETHUSDT"}},
+        validation_rules={"aliases": {"bar": "BAR_GAUGE", "psi": "PSI_ABSOLUTE"}},
     )
-    assert APIExecutionService._normalize_and_validate_parameter_value(spec, "eth") == "ETHUSDT"
-    assert APIExecutionService._normalize_and_validate_parameter_value(spec, "اتریوم") == "ETHUSDT"
+    assert APIExecutionService._normalize_and_validate_parameter_value(spec, "bar") == "BAR_GAUGE"
+    assert APIExecutionService._normalize_and_validate_parameter_value(spec, "psi") == "PSI_ABSOLUTE"
 
 
-def test_parameter_symbol_smart_fallback():
+def test_parameter_without_rules_leaves_value_unaltered():
     spec = _ParameterSpec(
-        name="symbol",
+        name="city",
         location="query",
         data_type="string",
         is_required=True,
         default_value=None,
         validation_rules={},
     )
-    assert APIExecutionService._normalize_and_validate_parameter_value(spec, "eth") == "ETHUSDT"
-    assert APIExecutionService._normalize_and_validate_parameter_value(spec, "btc") == "BTCUSDT"
-    assert APIExecutionService._normalize_and_validate_parameter_value(spec, "bnb") == "BNBUSDT"
-    assert APIExecutionService._normalize_and_validate_parameter_value(spec, "customticker") == "CUSTOMTICKER"
+    assert APIExecutionService._normalize_and_validate_parameter_value(spec, "Tehran") == "Tehran"
