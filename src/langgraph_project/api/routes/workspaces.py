@@ -22,6 +22,7 @@ from langgraph_project.api.schemas import (
     RuleInput,
     RuleItemResponse,
     WorkspaceItemResponse,
+    UpdateWorkspaceRequest,
 )
 from langgraph_project.database.models.agent_run import AgentRun
 from langgraph_project.database.models.api_endpoint import (
@@ -56,10 +57,61 @@ def list_workspaces(
             name=w.name,
             slug=w.slug,
             description=w.description,
+            system_prompt=w.system_prompt,
             status=w.status,
         )
         for w in workspaces
     ]
+
+
+@router.patch("/workspaces/{workspace_id}", response_model=WorkspaceItemResponse)
+def update_workspace(
+    workspace_id: uuid.UUID,
+    payload: UpdateWorkspaceRequest,
+    session: Session = Depends(get_db_session),
+) -> WorkspaceItemResponse:
+    """Update workspace properties including name, description, and custom agent system prompt."""
+    workspace = session.scalars(
+        select(Workspace).where(Workspace.id == workspace_id)
+    ).first()
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{workspace_id}' not found.",
+        )
+
+    if payload.name is not None:
+        workspace.name = payload.name.strip()
+    if payload.description is not None:
+        workspace.description = payload.description.strip()
+    if payload.system_prompt is not None:
+        clean_prompt = payload.system_prompt.strip()
+        workspace.system_prompt = clean_prompt if clean_prompt else None
+
+    audit = AuditEvent(
+        id=uuid.uuid4(),
+        workspace_id=workspace.id,
+        actor_type="user",
+        event_category="workspace_management",
+        severity="INFO",
+        action="update_workspace",
+        details={
+            "workspace_id": str(workspace.id),
+            "name": workspace.name,
+            "has_system_prompt": bool(workspace.system_prompt),
+        },
+    )
+    session.add(audit)
+    session.commit()
+
+    return WorkspaceItemResponse(
+        id=workspace.id,
+        name=workspace.name,
+        slug=workspace.slug,
+        description=workspace.description,
+        system_prompt=workspace.system_prompt,
+        status=workspace.status,
+    )
 
 
 @router.get(

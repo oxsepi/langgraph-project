@@ -53,7 +53,15 @@ class WorkspaceItemResponse(BaseModel):
     name: str
     slug: str
     description: str | None = None
+    system_prompt: str | None = None
     status: str = "active"
+
+
+class UpdateWorkspaceRequest(BaseModel):
+    """Payload to update workspace attributes and custom system prompt."""
+    name: str | None = None
+    description: str | None = None
+    system_prompt: str | None = None
 
 
 class EndpointItemResponse(BaseModel):
