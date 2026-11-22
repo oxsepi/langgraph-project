@@ -327,8 +327,8 @@ class APIExecutionService:
                 if definition.is_required:
                     raise ParameterValidationError(f"Missing required parameter: {name}")
                 continue
-            self._validate_parameter_value(definition, value)
-            values[name] = value
+            normalized_value = self._normalize_and_validate_parameter_value(definition, value)
+            values[name] = normalized_value
 
         path_tokens = _PATH_TOKEN.findall(plan.path)
         path_parameter_names = {
@@ -394,6 +394,44 @@ class APIExecutionService:
 
     @staticmethod
     def _validate_parameter_value(parameter: _ParameterSpec, value: Any) -> None:
+        APIExecutionService._normalize_and_validate_parameter_value(parameter, value)
+
+    @staticmethod
+    def _normalize_and_validate_parameter_value(parameter: _ParameterSpec, value: Any) -> Any:
+        rules = parameter.validation_rules or {}
+        if not isinstance(rules, dict):
+            raise ParameterValidationError(
+                f"Validation rules for '{parameter.name}' must be an object."
+            )
+
+        if isinstance(value, str):
+            value = value.strip()
+            # 1. Alias / Mappings translation
+            aliases = rules.get("aliases") or rules.get("alias_map") or rules.get("mappings") or {}
+            if isinstance(aliases, dict):
+                norm_lookup = {str(k).strip().casefold(): str(v).strip() for k, v in aliases.items()}
+                if value.casefold() in norm_lookup:
+                    value = norm_lookup[value.casefold()]
+
+            # 2. Smart financial / pair normalization for ticker/symbol params
+            param_lower = parameter.name.casefold()
+            if param_lower in ("symbol", "pair", "ticker"):
+                common_pairs = {
+                    "eth": "ETHUSDT",
+                    "btc": "BTCUSDT",
+                    "sol": "SOLUSDT",
+                    "bnb": "BNBUSDT",
+                    "ada": "ADAUSDT",
+                    "xrp": "XRPUSDT",
+                    "doge": "DOGEUSDT",
+                }
+                if value.casefold() in common_pairs and "enum" not in rules:
+                    value = common_pairs[value.casefold()]
+
+            # 3. Uppercase conversion
+            if rules.get("auto_uppercase") or rules.get("uppercase") or param_lower in ("symbol", "pair", "ticker"):
+                value = value.upper()
+
         kind = parameter.data_type
         valid = (
             isinstance(value, str) if kind == "string" else
@@ -408,11 +446,6 @@ class APIExecutionService:
                 f"Parameter '{parameter.name}' must have data_type '{kind}'."
             )
 
-        rules = parameter.validation_rules or {}
-        if not isinstance(rules, dict):
-            raise ParameterValidationError(
-                f"Validation rules for '{parameter.name}' must be an object."
-            )
         if "enum" in rules and value not in rules["enum"]:
             raise ParameterValidationError(f"Parameter '{parameter.name}' is not an allowed value.")
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -425,6 +458,8 @@ class APIExecutionService:
                 raise ParameterValidationError(f"Parameter '{parameter.name}' is too short.")
             if "max_length" in rules and len(value) > rules["max_length"]:
                 raise ParameterValidationError(f"Parameter '{parameter.name}' is too long.")
+
+        return value
 
     def _persist_connector_result(
         self,

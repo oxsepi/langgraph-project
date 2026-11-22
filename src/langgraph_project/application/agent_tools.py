@@ -56,7 +56,18 @@ def _build_tool_description(
         for p in parameters:
             req_str = "required" if p.is_required else f"optional, default={p.default_value!r}"
             desc = f": {p.description}" if p.description else ""
-            rules_str = f" [rules: {p.validation_rules}]" if p.validation_rules else ""
+            rule_hints: list[str] = []
+            rules = p.validation_rules if isinstance(p.validation_rules, dict) else {}
+            if rules.get("auto_uppercase") or p.name.lower() in ("symbol", "pair", "ticker"):
+                rule_hints.append("auto-uppercased")
+            if rules.get("aliases"):
+                alias_items = [f"{k}->{v}" for k, v in list(rules["aliases"].items())[:3]]
+                rule_hints.append(f"aliases: {', '.join(alias_items)}")
+            elif p.name.lower() in ("symbol", "pair", "ticker"):
+                rule_hints.append("e.g. ETHUSDT, BTCUSDT")
+            if rules.get("enum"):
+                rule_hints.append(f"enum: {rules['enum']}")
+            rules_str = f" [{'; '.join(rule_hints)}]" if rule_hints else (f" [rules: {p.validation_rules}]" if p.validation_rules else "")
             param_lines.append(
                 f"  - {p.name} ({p.location}, {p.data_type}, {req_str}){rules_str}{desc}"
             )
