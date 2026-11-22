@@ -1,5 +1,5 @@
 import React from "react";
-import { Play, Square, Sparkles, Terminal } from "lucide-react";
+import { Play, Square, Sparkles, Terminal, RotateCcw } from "lucide-react";
 
 interface PromptConsoleProps {
   prompt: string;
@@ -8,6 +8,8 @@ interface PromptConsoleProps {
   onAbort: () => void;
   isStreaming: boolean;
   disabled: boolean;
+  sessionId?: string;
+  onResetSession?: () => void;
 }
 
 const PRESETS = [
@@ -15,6 +17,11 @@ const PRESETS = [
     title: "Live Weather (Ilam)",
     prompt: "Find coordinates of Ilam and fetch its live weather.",
     badge: "Live API",
+  },
+  {
+    title: "Crypto Price (ETH)",
+    prompt: "What is the current ETH price?",
+    badge: "Smart Symbol",
   },
   {
     title: "Multi-Step Cities",
@@ -35,6 +42,8 @@ export const PromptConsole: React.FC<PromptConsoleProps> = ({
   onAbort,
   isStreaming,
   disabled,
+  sessionId,
+  onResetSession,
 }) => {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -54,10 +63,36 @@ export const PromptConsole: React.FC<PromptConsoleProps> = ({
           <h3 className="text-xs font-bold text-white font-mono uppercase tracking-wider">
             Operational Directive Console
           </h3>
+          <span
+            title={`Session ID: ${sessionId || "none"}`}
+            className="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono bg-cyan-950/60 text-cyan-400 border border-cyan-800/50 cursor-help"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+            <span>Memory Active (5-Turn Window)</span>
+            {sessionId && (
+              <span className="text-[9px] text-cyan-500/70 border-l border-cyan-800/60 pl-1.5 ml-1">
+                {sessionId.slice(0, 6)}
+              </span>
+            )}
+          </span>
         </div>
-        <span className="text-[11px] font-mono text-gray-500">
-          Press Ctrl+Enter to execute
-        </span>
+        <div className="flex items-center space-x-3">
+          {onResetSession && (
+            <button
+              type="button"
+              onClick={onResetSession}
+              disabled={isStreaming}
+              title="Start a new conversational session and reset context"
+              className="tactile-btn flex items-center space-x-1 px-2.5 py-1 rounded text-[11px] font-mono text-gray-400 hover:text-white border border-surface-border transition-all cursor-pointer disabled:opacity-40"
+            >
+              <RotateCcw className="w-3 h-3 text-gray-400" />
+              <span>New Session</span>
+            </button>
+          )}
+          <span className="text-[11px] font-mono text-gray-500">
+            Ctrl+Enter to execute
+          </span>
+        </div>
       </div>
 
       {/* Input Area */}

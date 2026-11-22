@@ -11,11 +11,13 @@ export interface AgentStep {
 export interface AgentQueryRequest {
   prompt: string;
   workspace_id: string;
+  session_id?: string | null;
 }
 
 export interface AgentQueryResponse {
   answer: string;
   workspace_id: string;
+  session_id?: string | null;
   steps: AgentStep[];
   alerts: SafetyAlert[];
   has_critical_violation: boolean;
@@ -26,6 +28,7 @@ export interface StartEvent {
   event: "start";
   prompt: string;
   workspace_id: string;
+  session_id?: string | null;
 }
 
 export interface ToolCallEvent {
@@ -50,6 +53,7 @@ export interface AIMessageEvent {
 export interface CompletedEvent {
   event: "completed";
   workspace_id: string;
+  session_id?: string | null;
 }
 
 export interface ErrorEvent {

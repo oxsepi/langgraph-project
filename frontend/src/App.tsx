@@ -101,6 +101,23 @@ export default function App(): JSX.Element {
   const [finalResponse, setFinalResponse] = useState<string>("");
   const [alerts, setAlerts] = useState<SafetyAlert[]>([]);
   const [hasCriticalViolation, setHasCriticalViolation] = useState(false);
+  const [sessionId, setSessionId] = useState<string>(() => {
+    const saved = localStorage.getItem("active_agent_session_id");
+    if (saved) return saved;
+    const fresh = crypto.randomUUID();
+    localStorage.setItem("active_agent_session_id", fresh);
+    return fresh;
+  });
+
+  const handleResetSession = useCallback(() => {
+    const fresh = crypto.randomUUID();
+    localStorage.setItem("active_agent_session_id", fresh);
+    setSessionId(fresh);
+    setExecutionSteps([]);
+    setFinalResponse("");
+    setAlerts([]);
+    setHasCriticalViolation(false);
+  }, []);
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -216,7 +233,7 @@ export default function App(): JSX.Element {
 
     try {
       await streamAgentQuery(
-        { prompt, workspace_id: selectedWorkspaceId },
+        { prompt, workspace_id: selectedWorkspaceId, session_id: sessionId },
         {
           onEvent: (event: AgentStreamEvent) => {
             const now = new Date().toLocaleTimeString();
@@ -510,6 +527,8 @@ export default function App(): JSX.Element {
                   onAbort={handleAbortStream}
                   isStreaming={isStreaming}
                   disabled={!selectedWorkspaceId}
+                  sessionId={sessionId}
+                  onResetSession={handleResetSession}
                 />
 
                 {/* 4. Live Execution Stepper (ReAct Graph Trace) */}
