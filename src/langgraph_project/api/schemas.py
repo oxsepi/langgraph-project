@@ -36,12 +36,14 @@ class AgentQueryRequest(BaseModel):
     """Request payload for executing an agent query."""
     prompt: str = Field(..., min_length=1, description="Natural language query or instruction")
     workspace_id: uuid.UUID = Field(..., description="Target workspace ID for data scoping")
+    session_id: uuid.UUID | None = Field(default=None, description="Optional conversational session/thread ID")
 
 
 class AgentQueryResponse(BaseModel):
     """Response payload containing agent answer and detailed execution trace."""
     answer: str = Field(..., description="Final synthesized text answer from the agent")
     workspace_id: uuid.UUID
+    session_id: uuid.UUID | None = Field(default=None, description="Conversation session/thread ID")
     steps: list[AgentStep] = Field(default_factory=list, description="Execution steps trace")
     alerts: list[AgentAlert] = Field(default_factory=list, description="Triggered safety alerts")
     has_critical_violation: bool = False

@@ -48,6 +48,7 @@ class AgentRun(Base):
             name="valid_agent_run_time",
         ),
         Index("ix_agent_runs_workspace_started", "workspace_id", "started_at"),
+        Index("ix_agent_runs_workspace_session_started", "workspace_id", "session_id", "started_at"),
         Index("ix_agent_runs_workspace_status", "workspace_id", "status"),
         Index("ix_agent_runs_user_started", "user_id", "started_at"),
     )
@@ -55,6 +56,9 @@ class AgentRun(Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        nullable=True, index=True
     )
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
