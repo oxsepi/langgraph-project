@@ -40,6 +40,9 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
   const [isExpanded, setIsExpanded] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [confirmDeleteEpId, setConfirmDeleteEpId] = useState<string | null>(null);
+  const [deletingEpId, setDeletingEpId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Filter only endpoints belonging to this source
   const sourceEndpoints = useMemo(() => {
@@ -73,10 +76,27 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
   const handleToggle = async (ep: EndpointItem) => {
     if (!onToggleEndpoint) return;
     setTogglingId(ep.id);
+    setActionError(null);
     try {
       await onToggleEndpoint(ep, !ep.is_enabled);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Failed to toggle endpoint status");
     } finally {
       setTogglingId(null);
+    }
+  };
+
+  const handleConfirmDeleteEndpoint = async (ep: EndpointItem) => {
+    if (!onDeleteEndpoint) return;
+    setDeletingEpId(ep.id);
+    setActionError(null);
+    try {
+      await onDeleteEndpoint(ep);
+      setConfirmDeleteEpId(null);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Failed to delete endpoint");
+    } finally {
+      setDeletingEpId(null);
     }
   };
 
@@ -240,11 +260,29 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
         {/* Collapsible Content */}
         {isExpanded && (
           <div>
+            {actionError && (
+              <div className="mb-2.5 p-2 rounded-lg bg-red-500/10 border border-red-500/30 flex items-center justify-between text-xs font-mono text-red-400">
+                <div className="flex items-center space-x-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{actionError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  className="text-[10px] text-gray-400 hover:text-white"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             {filteredEndpoints.length > 0 ? (
-              <div className="flex flex-col space-y-2 mt-2">
+              <div className="flex flex-col space-y-2 mt-2 max-h-[380px] overflow-y-auto pr-1 scrollbar-thin">
                 {filteredEndpoints.map((ep) => {
                   const isEnabled = ep.is_enabled;
                   const isToggling = togglingId === ep.id;
+                  const isConfirmingEpDelete = confirmDeleteEpId === ep.id;
+                  const isDeletingThis = deletingEpId === ep.id;
 
                   return (
                     <div
@@ -305,36 +343,60 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
 
                       {/* Right: Actions */}
                       <div className="flex items-center space-x-1.5 shrink-0 ml-3">
-                        {isEnabled ? (
-                          <span className="text-[9px] font-mono text-emerald-400 hidden sm:inline-block mr-1">
-                            ACTIVE
-                          </span>
+                        {isConfirmingEpDelete ? (
+                          <div className="flex items-center space-x-1.5 bg-red-500/10 border border-red-500/30 rounded-lg px-2 py-1">
+                            <span className="text-[10px] font-mono text-red-400">Delete?</span>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteEpId(null)}
+                              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-base text-gray-400 hover:text-white border border-surface-border"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmDeleteEndpoint(ep)}
+                              disabled={isDeletingThis}
+                              className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-red-500/30 text-red-300 hover:bg-red-500/40 border border-red-500/50 flex items-center space-x-1"
+                            >
+                              {isDeletingThis ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : null}
+                              <span>Confirm</span>
+                            </button>
+                          </div>
                         ) : (
-                          <span className="text-[9px] font-mono text-gray-500 hidden sm:inline-block mr-1">
-                            DISABLED
-                          </span>
-                        )}
+                          <>
+                            {isEnabled ? (
+                              <span className="text-[9px] font-mono text-emerald-400 hidden sm:inline-block mr-1">
+                                ACTIVE
+                              </span>
+                            ) : (
+                              <span className="text-[9px] font-mono text-gray-500 hidden sm:inline-block mr-1">
+                                DISABLED
+                              </span>
+                            )}
 
-                        {onEditEndpoint && (
-                          <button
-                            type="button"
-                            onClick={() => onEditEndpoint(ep)}
-                            className="p-1.5 rounded hover:bg-surface-subtle text-gray-400 hover:text-amber-400 transition-colors cursor-pointer"
-                            title="Edit Endpoint"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                            {onEditEndpoint && (
+                              <button
+                                type="button"
+                                onClick={() => onEditEndpoint(ep)}
+                                className="p-1.5 rounded hover:bg-surface-subtle text-gray-400 hover:text-amber-400 transition-colors cursor-pointer"
+                                title="Edit Endpoint"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
 
-                        {onDeleteEndpoint && (
-                          <button
-                            type="button"
-                            onClick={() => onDeleteEndpoint(ep)}
-                            className="p-1.5 rounded hover:bg-red-500/10 text-gray-500 hover:text-red-400 transition-colors cursor-pointer"
-                            title="Delete Endpoint"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                            {onDeleteEndpoint && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteEpId(ep.id)}
+                                className="p-1.5 rounded hover:bg-red-500/10 text-gray-500 hover:text-red-400 transition-colors cursor-pointer"
+                                title="Delete Endpoint"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     </div>

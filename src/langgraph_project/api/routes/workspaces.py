@@ -565,6 +565,8 @@ def delete_api_source(
     """Delete an API source, its endpoints, auth configs, and executions."""
     from langgraph_project.database.models.api_execution import APIExecution
     from langgraph_project.database.models.raw_payload import RawPayload
+    from langgraph_project.database.models.measurement import Measurement
+    from langgraph_project.database.models.api_field_mapping import APIFieldMapping
 
     source = session.scalars(select(APISource).where(APISource.id == source_id)).first()
     if not source:
@@ -583,8 +585,10 @@ def delete_api_source(
         for v in versions:
             executions = session.scalars(select(APIExecution).where(APIExecution.endpoint_version_id == v.id)).all()
             for ex in executions:
+                session.query(Measurement).filter(Measurement.api_execution_id == ex.id).delete()
                 session.query(RawPayload).filter(RawPayload.api_execution_id == ex.id).delete()
                 session.delete(ex)
+            session.query(APIFieldMapping).filter(APIFieldMapping.endpoint_version_id == v.id).delete()
             session.query(APIParameter).filter(APIParameter.endpoint_version_id == v.id).delete()
             session.delete(v)
         session.delete(ep)
@@ -622,6 +626,8 @@ def delete_endpoint(
     """Delete a specific API endpoint and its versions/parameters."""
     from langgraph_project.database.models.api_execution import APIExecution
     from langgraph_project.database.models.raw_payload import RawPayload
+    from langgraph_project.database.models.measurement import Measurement
+    from langgraph_project.database.models.api_field_mapping import APIFieldMapping
 
     endpoint = session.scalars(select(APIEndpoint).where(APIEndpoint.id == endpoint_id)).first()
     if not endpoint:
@@ -630,18 +636,35 @@ def delete_endpoint(
             detail=f"Endpoint '{endpoint_id}' not found.",
         )
 
+    endpoint_name = endpoint.name
+    source = session.scalars(select(APISource).where(APISource.id == endpoint.api_source_id)).first()
+    workspace_id = source.workspace_id if source else None
+
     versions = session.scalars(select(APIEndpointVersion).where(APIEndpointVersion.endpoint_id == endpoint.id)).all()
     for v in versions:
         executions = session.scalars(select(APIExecution).where(APIExecution.endpoint_version_id == v.id)).all()
         for ex in executions:
+            session.query(Measurement).filter(Measurement.api_execution_id == ex.id).delete()
             session.query(RawPayload).filter(RawPayload.api_execution_id == ex.id).delete()
             session.delete(ex)
+        session.query(APIFieldMapping).filter(APIFieldMapping.endpoint_version_id == v.id).delete()
         session.query(APIParameter).filter(APIParameter.endpoint_version_id == v.id).delete()
         session.delete(v)
 
     session.delete(endpoint)
+
+    audit = AuditEvent(
+        id=uuid.uuid4(),
+        workspace_id=workspace_id,
+        actor_type="user",
+        event_category="api_registry",
+        severity="WARNING",
+        action="delete_endpoint",
+        details={"endpoint_id": str(endpoint_id), "name": endpoint_name},
+    )
+    session.add(audit)
     session.commit()
-    return {"status": "deleted", "endpoint_id": str(endpoint_id), "name": endpoint.name}
+    return {"status": "deleted", "endpoint_id": str(endpoint_id), "name": endpoint_name}
 
 
 @router.put(
@@ -698,9 +721,12 @@ def update_endpoint(
                 session.add(p_rec)
 
     # Record Audit Event
+    source = session.scalars(select(APISource).where(APISource.id == endpoint.api_source_id)).first()
+    workspace_id = source.workspace_id if source else None
+
     audit = AuditEvent(
         id=uuid.uuid4(),
-        workspace_id=endpoint.api_source.workspace_id if endpoint.api_source else None,
+        workspace_id=workspace_id,
         actor_type="user",
         event_category="api_registry",
         severity="INFO",
