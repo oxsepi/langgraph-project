@@ -105,9 +105,22 @@ def _create_args_schema_for_endpoint(
         py_type = _PYTHON_TYPE_MAP[param.data_type]
         default_val = ... if param.is_required else param.default_value
 
+        param_desc = param.description or f"Input value for '{param.name}' ({param.data_type})."
+        rules = param.validation_rules if isinstance(param.validation_rules, dict) else {}
+        rule_hints: list[str] = []
+        if rules.get("auto_uppercase") or rules.get("uppercase"):
+            rule_hints.append("auto-uppercased")
+        if rules.get("aliases"):
+            alias_items = [f"{k}->{v}" for k, v in list(rules["aliases"].items())[:3]]
+            rule_hints.append(f"aliases: {', '.join(alias_items)}")
+        if rules.get("enum"):
+            rule_hints.append(f"allowed: {rules['enum']}")
+        if rule_hints:
+            param_desc = f"{param_desc} [{'; '.join(rule_hints)}]"
+
         field_definitions[param.name] = (
             py_type,
-            Field(default=default_val, description=param.description or ""),
+            Field(default=default_val, description=param_desc),
         )
 
     if version.http_method in BODY_METHODS or version.request_body_schema:
