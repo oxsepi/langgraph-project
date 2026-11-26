@@ -8,7 +8,11 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
-from langgraph_project.graph.nodes import create_agent_node, create_data_guard_node
+from langgraph_project.graph.nodes import (
+    create_agent_node,
+    create_data_guard_node,
+    create_synthesizer_node,
+)
 from langgraph_project.graph.routing import route_agent_output
 from langgraph_project.graph.state import AgentState
 from langgraph_project.processing.rule_engine import RuleDefinition
