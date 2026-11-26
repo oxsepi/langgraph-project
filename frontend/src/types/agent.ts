@@ -8,6 +8,13 @@ export interface AgentStep {
   tool_output?: Record<string, unknown> | string | null;
 }
 
+export interface PlanItem {
+  id: number;
+  tool: string;
+  args?: Record<string, unknown>;
+  status: "planned" | "executing" | "completed" | "failed";
+}
+
 export interface AgentQueryRequest {
   prompt: string;
   workspace_id: string;
@@ -19,6 +26,7 @@ export interface AgentQueryResponse {
   workspace_id: string;
   session_id?: string | null;
   steps: AgentStep[];
+  plan?: PlanItem[];
   alerts: SafetyAlert[];
   has_critical_violation: boolean;
 }
@@ -29,6 +37,11 @@ export interface StartEvent {
   prompt: string;
   workspace_id: string;
   session_id?: string | null;
+}
+
+export interface PlanCreatedEvent {
+  event: "plan_created";
+  plan: PlanItem[];
 }
 
 export interface ToolCallEvent {
@@ -63,6 +76,7 @@ export interface ErrorEvent {
 
 export type AgentStreamEvent =
   | StartEvent
+  | PlanCreatedEvent
   | ToolCallEvent
   | ToolResultEvent
   | AIMessageEvent

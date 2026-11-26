@@ -4,9 +4,9 @@ import { Navbar, TabType } from "./components/layout/Navbar";
 import { PromptConsole } from "./components/operation/PromptConsole";
 import { SafetyAlertBanner } from "./components/operation/SafetyAlertBanner";
 import {
-  LiveExecutionStepper,
-  ExecutionTraceStep,
-} from "./components/operation/LiveExecutionStepper";
+  InteractiveExecutionGraph,
+  ExecutionGraphNode,
+} from "./components/operation/InteractiveExecutionGraph";
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
 import { AgentPersonaCard } from "./components/operation/AgentPersonaCard";
 import { AddEndpointModal } from "./components/registry/AddEndpointModal";
@@ -24,7 +24,7 @@ import {
   CreateAPISourcePayload,
 } from "./types/workspace";
 import { SafetyRule, SafetyAlert, AuditEventItem, AgentRunItem } from "./types/rules";
-import { AgentStreamEvent } from "./types/agent";
+import { AgentStreamEvent, PlanItem } from "./types/agent";
 import {
   fetchHealth,
   fetchWorkspaces,
@@ -97,7 +97,8 @@ export default function App(): JSX.Element {
     "Find coordinates of Ilam and fetch its live weather."
   );
   const [isStreaming, setIsStreaming] = useState(false);
-  const [executionSteps, setExecutionSteps] = useState<ExecutionTraceStep[]>([]);
+  const [executionSteps, setExecutionSteps] = useState<ExecutionGraphNode[]>([]);
+  const [missionPlan, setMissionPlan] = useState<PlanItem[]>([]);
   const [finalResponse, setFinalResponse] = useState<string>("");
   const [alerts, setAlerts] = useState<SafetyAlert[]>([]);
   const [hasCriticalViolation, setHasCriticalViolation] = useState(false);
@@ -114,6 +115,7 @@ export default function App(): JSX.Element {
     localStorage.setItem("active_agent_session_id", fresh);
     setSessionId(fresh);
     setExecutionSteps([]);
+    setMissionPlan([]);
     setFinalResponse("");
     setAlerts([]);
     setHasCriticalViolation(false);
@@ -221,6 +223,7 @@ export default function App(): JSX.Element {
 
     // Reset previous execution state
     setExecutionSteps([]);
+    setMissionPlan([]);
     setFinalResponse("");
     setAlerts([]);
     setHasCriticalViolation(false);
@@ -250,14 +253,33 @@ export default function App(): JSX.Element {
                   timestamp: now,
                 },
               ]);
+            } else if (event.event === "plan_created") {
+              setMissionPlan(event.plan);
+              setExecutionSteps((prev) => [
+                ...prev,
+                {
+                  id: `step-${Date.now()}-${stepCounter}`,
+                  index: stepCounter++,
+                  type: "plan",
+                  title: "Mission Plan Decomposed",
+                  detail: `${event.plan.length} sub-tasks scheduled for execution.`,
+                  plan: event.plan,
+                  timestamp: now,
+                },
+              ]);
             } else if (event.event === "tool_call") {
+              setMissionPlan((prev) =>
+                prev.map((p) =>
+                  p.tool === event.tool ? { ...p, status: "executing" as const } : p
+                )
+              );
               setExecutionSteps((prev) => [
                 ...prev,
                 {
                   id: `step-${Date.now()}-${stepCounter}`,
                   index: stepCounter++,
                   type: "tool_call",
-                  title: `Tool Invocated: ${event.tool}`,
+                  title: `Tool Dispatched: ${event.tool}`,
                   toolName: event.tool,
                   args: event.args,
                   timestamp: now,
@@ -270,6 +292,12 @@ export default function App(): JSX.Element {
               if (event.has_critical_violation) {
                 setHasCriticalViolation(true);
               }
+
+              setMissionPlan((prev) =>
+                prev.map((p) =>
+                  p.tool === event.tool_name ? { ...p, status: "completed" as const } : p
+                )
+              );
 
               setExecutionSteps((prev) => [
                 ...prev,
@@ -531,9 +559,10 @@ export default function App(): JSX.Element {
                   onResetSession={handleResetSession}
                 />
 
-                {/* 4. Live Execution Stepper (ReAct Graph Trace) */}
-                <LiveExecutionStepper
+                {/* 4. Interactive Plan-and-Solve Execution Graph */}
+                <InteractiveExecutionGraph
                   steps={executionSteps}
+                  plan={missionPlan}
                   isStreaming={isStreaming}
                 />
 
