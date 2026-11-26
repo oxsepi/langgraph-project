@@ -45,6 +45,7 @@ class AgentQueryResponse(BaseModel):
     workspace_id: uuid.UUID
     session_id: uuid.UUID | None = Field(default=None, description="Conversation session/thread ID")
     steps: list[AgentStep] = Field(default_factory=list, description="Execution steps trace")
+    plan: list[dict[str, Any]] = Field(default_factory=list, description="Sub-task decomposition plan")
     alerts: list[AgentAlert] = Field(default_factory=list, description="Triggered safety alerts")
     has_critical_violation: bool = False
 

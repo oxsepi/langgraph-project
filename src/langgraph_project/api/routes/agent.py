@@ -366,6 +366,7 @@ def execute_agent_query(
         workspace_id=request.workspace_id,
         session_id=request.session_id,
         steps=steps,
+        plan=final_state.get("plan", []),
         alerts=alerts,
         has_critical_violation=has_crit,
     )
@@ -392,6 +393,13 @@ def generate_agent_events(
     try:
         for chunk in graph.stream(initial_state, stream_mode="updates", config={"recursion_limit": 25}):
             for node_name, node_update in chunk.items():
+                if "plan" in node_update and node_update["plan"]:
+                    plan_event = {
+                        "event": "plan_created",
+                        "plan": node_update["plan"],
+                    }
+                    yield f"data: {json.dumps(plan_event, ensure_ascii=False)}\n\n"
+
                 if node_name == "agent":
                     messages = node_update.get("messages", [])
                     for msg in messages:
