@@ -4,9 +4,9 @@ import { Navbar, TabType } from "./components/layout/Navbar";
 import { PromptConsole } from "./components/operation/PromptConsole";
 import { SafetyAlertBanner } from "./components/operation/SafetyAlertBanner";
 import {
-  InteractiveExecutionGraph,
   ExecutionGraphNode,
 } from "./components/operation/InteractiveExecutionGraph";
+import { LiveExecutionGraph } from "./components/operation/LiveExecutionGraph";
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
 import { AgentPersonaCard } from "./components/operation/AgentPersonaCard";
 import { AddEndpointModal } from "./components/registry/AddEndpointModal";
@@ -559,8 +559,8 @@ export default function App(): JSX.Element {
                   onResetSession={handleResetSession}
                 />
 
-                {/* 4. Interactive Plan-and-Solve Execution Graph */}
-                <InteractiveExecutionGraph
+                {/* 4. Live Plan-and-Solve Execution Graph (React Flow) */}
+                <LiveExecutionGraph
                   steps={executionSteps}
                   plan={missionPlan}
                   isStreaming={isStreaming}
