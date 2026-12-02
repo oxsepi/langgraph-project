@@ -1,47 +1,53 @@
 # Connectors Test Strategy
 
-## Goals
-
-Tests must verify connector behavior without requiring internet access, live credentials, or third-party API uptime.
-
-## Test categories
-
-- Configuration validation: names, URLs, timeouts, response-size limits, headers, and unsupported fields.
-- Endpoint safety: host override attempts, base-path escape attempts, dot segments, query strings, fragments, and invalid characters.
-- Request construction: default and per-request headers, parameters, API-key header behavior, and HTTP methods.
-- Response handling: JSON object, array, and null; HTTP 204/205; invalid JSON; unsupported scalar JSON; non-2xx status; and response-size enforcement.
-- Error handling: connection and timeout failures, sanitized messages, and expected versus unexpected exceptions.
-- Result model: valid success/error payloads and rejection of contradictory states.
-- Registry and manager: duplicate and unknown names, service caching, service selection, and cleanup.
-- Service lifecycle: persistent client reuse, close behavior, and rejection of use after close.
+`CONNECTORS.md` describes the runtime behavior. This file describes which tests protect that behavior and which commands to run.
 
 ## Isolation rules
 
-Use `httpx.MockTransport` for HTTP behavior. Avoid mocks that do not implement the exact transport interface used by the production client. In particular, if the implementation uses `Client.stream()`, a test double that only configures `Client.request()` does not simulate the real code path.
+Unit tests must not require internet access, live credentials, or a third-party API.
 
-Do not use `https://example.com` as a live test dependency. A test that unexpectedly attempts a real request is a test isolation defect.
+HTTP behavior goes through `httpx.MockTransport` on the real `httpx.Client`. A double that only stubs `Client.request()` does not exercise `HTTPAPIClient`, because the implementation sends the request with `Client.stream()`.
 
-## Commands
+A test that reaches a real host is a live test, not a unit test. Do not treat `https://example.com` inside `APIConfig` as a network call when the client uses `MockTransport`. That host string is only configuration.
+
+## Unit modules
+
+Run these from the repository root:
 
 ```powershell
-# Full suite
-uv run pytest
-
-# Verbose output
-uv run pytest -v
-
-# Focused connector tests
-uv run pytest test/test_connectors_unit.py -v
+uv run pytest src/langgraph_project/tests/test_http_client.py src/langgraph_project/tests/test_api_service.py src/langgraph_project/tests/test_api_registry.py src/langgraph_project/tests/test_api_manager.py -v
 ```
 
-Use the actual test directory and module name from the repository. The project may use `test/` or `tests/`.
+| Module | What it currently asserts |
+|---|---|
+| `src/langgraph_project/tests/test_http_client.py` | JSON object success, HTTP 500 as `APIHTTPError` with `status_code`, invalid JSON, a JSON scalar rejected as `APIResponseError`, and `httpx.ConnectError` mapped to `APIConnectionError`. Uses `MockTransport`. |
+| `src/langgraph_project/tests/test_api_service.py` | Success for a JSON object and array, `APIClientError` mapped to `APIResult`, HTTP status preserved on `APIHTTPError`, request options forwarded to the client, client left open after a failed request, unexpected `RuntimeError` not swallowed, timeout and invalid JSON mapped through the real HTTP client, client closed when the service closes, and success metadata containing `http_status` and `content_type`. |
+| `src/langgraph_project/tests/test_api_registry.py` | Register, get, several APIs, duplicate names on `register()` and in the constructor, unknown names, `contains()`, and an empty registry. |
+| `src/langgraph_project/tests/test_api_manager.py` | The service factory receives the selected `APIConfig`, request options are forwarded, the requested API is selected, an unknown name raises `APIRegistryError` before a service is created, and the service's `APIResult` is returned unchanged. |
 
-## Recorded verification
+There is no `test/test_connectors_unit.py` module.
 
-The user reported this full-suite result on 2026-10-31:
+## Live calls
 
-```text
-37 passed in 4.30s
-```
+These are outside the unit command above:
 
-This result should be updated whenever the suite is rerun after subsequent changes.
+| File | Behavior |
+|---|---|
+| `src/langgraph_project/tests/test_multiple_apis.py` | `test_open_meteo_weather_api` calls `https://api.open-meteo.com`. It skips only when the connector result is `APIConnectionError` or `APITimeoutError`. Pytest collects this test as part of the full suite. |
+| `src/langgraph_project/tests/test_http.py` | Manual script for JSONPlaceholder. It runs under `if __name__ == "__main__"` and is not a unit test. |
+| `src/langgraph_project/tests/test_live_llm_api.py` | Manual live script. It is not part of the connector unit suite. |
+
+## Behaviors the unit modules do not cover yet
+
+The implementation includes the following. The four unit modules do not yet assert them:
+
+- Rejected endpoints: absolute URLs, dot segments, query strings, fragments, and backslashes.
+- `APIConfig` validation for names, URLs, timeouts, response-size bounds, and header values.
+- Response-size enforcement and an invalid `Content-Length`.
+- HTTP 204 and 205.
+- API-key header precedence.
+- Sanitized timeout and connection messages, including the dropped HTTPX exception.
+- Idempotent `close()`, and `RuntimeError` after closing a manager or service.
+- `ExceptionGroup` when one cached service fails to close.
+
+Add coverage for those paths in the unit modules, still with `MockTransport` or direct model checks, before describing them as tested.
