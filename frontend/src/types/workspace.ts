@@ -108,6 +108,57 @@ export interface CreateAPISourcePayload {
   initial_rules?: RuleInputPayload[];
 }
 
+export interface OpenAPIPreviewParameter {
+  name: string;
+  location: string;
+  data_type: string;
+  is_required: boolean;
+  default_value?: unknown;
+  description?: string | null;
+}
+
+export interface OpenAPIPreviewEndpoint {
+  operation_key: string;
+  name: string;
+  http_method: string;
+  path: string;
+  description: string;
+  parameters: OpenAPIPreviewParameter[];
+  has_request_body: boolean;
+  has_response_schema: boolean;
+}
+
+export interface OpenAPIPreviewAuth {
+  auth_type: "none" | "api_key" | "bearer" | string;
+  header_name: string;
+  param_name: string;
+  placement: "header" | "query" | string;
+  secret_ref?: string | null;
+}
+
+export interface OpenAPIPreviewResponse {
+  spec_version: string;
+  source_name: string;
+  version: string;
+  description?: string | null;
+  base_url: string;
+  auth: OpenAPIPreviewAuth;
+  endpoints: OpenAPIPreviewEndpoint[];
+  warnings: string[];
+}
+
+export interface ImportOpenAPISourceOptions {
+  source_name?: string;
+  base_url?: string;
+  selected_operation_keys?: string[];
+  auth_type?: string;
+  header_name?: string;
+  param_name?: string;
+  placement?: string;
+  secret_ref?: string;
+  secret_value?: string;
+}
+
 
 export interface HealthStatus {
   status: "healthy" | "degraded" | "unhealthy";
