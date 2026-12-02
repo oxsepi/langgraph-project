@@ -4,11 +4,34 @@ import json
 from typing import Any, Callable, Sequence
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
+from langgraph.config import get_stream_writer
+from langgraph.prebuilt import ToolNode
 
 from langgraph_project.graph.state import AgentState
 from langgraph_project.processing.rule_engine import RuleDefinition, RuleEvaluator
+
+
+def _emit_stream_event(payload: dict[str, Any]) -> None:
+    """Safely emit a custom LangGraph streaming event if running inside a stream context."""
+    try:
+        writer = get_stream_writer()
+        writer(payload)
+    except Exception:
+        pass
+
+
+def _current_turn_round(messages: list[Any]) -> int:
+    """Count agent reasoning rounds since the latest HumanMessage."""
+    rounds = 1
+    for msg in reversed(messages):
+        if isinstance(msg, HumanMessage):
+            break
+        if isinstance(msg, AIMessage):
+            rounds += 1
+    return rounds
+
 
 def create_agent_node(
     model: BaseChatModel,
@@ -20,6 +43,33 @@ def create_agent_node(
     def agent_node(state: AgentState) -> dict[str, Any]:
         messages = list(state.get("messages", []))
         plan = state.get("plan") or []
+
+        # Determine whether this pass occurs after tool results in the current turn
+        has_tool_results = False
+        for m in reversed(messages):
+            if isinstance(m, HumanMessage):
+                break
+            if isinstance(m, ToolMessage):
+                has_tool_results = True
+                break
+
+        round_num = _current_turn_round(messages)
+        _emit_stream_event({
+            "event": "node_started",
+            "node": "agent",
+            "round": round_num,
+            "stage": "synthesis" if has_tool_results else "planning",
+            "title": (
+                f"Agent Synthesis (Round {round_num})"
+                if has_tool_results
+                else f"Agent Reasoning (Round {round_num})"
+            ),
+            "detail": (
+                "Analyzing tool outputs and synthesizing response..."
+                if has_tool_results
+                else f"Evaluating prompt against {len(tools)} mounted tool(s)..."
+            ),
+        })
 
         if system_prompt and system_prompt.strip():
             if not messages or not isinstance(messages[0], SystemMessage):
@@ -38,8 +88,7 @@ def create_agent_node(
                     "status": "executing",
                 })
         elif not tool_calls and updated_plan:
-            for item in updated_plan:
-                item["status"] = "completed"
+            updated_plan = [{**item, "status": "completed"} for item in updated_plan]
 
         result: dict[str, Any] = {"messages": [response]}
         if updated_plan:
@@ -47,6 +96,28 @@ def create_agent_node(
         return result
 
     return agent_node
+
+
+def create_tools_node(tools: list[BaseTool]) -> Callable[[AgentState], dict[str, Any]]:
+    """Wrap LangGraph ToolNode to emit live start notifications before executing tools."""
+    tool_node = ToolNode(tools)
+
+    def tools_node(state: AgentState) -> dict[str, Any]:
+        messages = state.get("messages", [])
+        tool_calls: list[dict[str, Any]] = []
+        if messages and isinstance(messages[-1], AIMessage):
+            tool_calls = getattr(messages[-1], "tool_calls", None) or []
+
+        _emit_stream_event({
+            "event": "node_started",
+            "node": "tools",
+            "stage": "tools",
+            "title": f"Executing {len(tool_calls)} Tool(s)",
+            "tools": [tc.get("name") for tc in tool_calls],
+        })
+        return tool_node.invoke(state)
+
+    return tools_node
 
 
 def create_synthesizer_node(
@@ -93,6 +164,13 @@ def create_data_guard_node(
     rules = rules_by_metric or {}
 
     def data_guard_node(state: AgentState) -> dict[str, Any]:
+        _emit_stream_event({
+            "event": "node_started",
+            "node": "process_and_guard",
+            "stage": "guard",
+            "title": "Safety & Data Guard",
+            "detail": f"Evaluating outputs against {len(rules)} metric rule group(s)...",
+        })
         messages = state.get("messages", [])
         if not messages or not rules:
             return {"messages": []}

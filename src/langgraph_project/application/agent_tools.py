@@ -5,6 +5,7 @@ import uuid
 from typing import Any, Callable
 
 from langchain_core.tools import StructuredTool
+from langgraph.config import get_stream_writer
 from pydantic import Field, create_model
 from sqlalchemy.orm import Session
 
@@ -139,11 +140,21 @@ def _create_args_schema_for_endpoint(
     )
 
 
+def _emit_tool_stream_event(payload: dict[str, Any]) -> None:
+    """Safely emit a live tool execution event if running inside a LangGraph stream."""
+    try:
+        writer = get_stream_writer()
+        writer(payload)
+    except Exception:
+        pass
+
+
 def _make_tool_executor(
     execution_service: APIExecutionService,
     workspace_id: uuid.UUID,
     endpoint_id: uuid.UUID,
     has_body: bool,
+    operation_key: str = "",
 ) -> Callable[..., str]:
     def _execute(**kwargs: Any) -> str:
         json_body = None
@@ -151,6 +162,13 @@ def _make_tool_executor(
 
         if has_body and "body" in parameters:
             json_body = parameters.pop("body")
+
+        if operation_key:
+            _emit_tool_stream_event({
+                "event": "tool_executing",
+                "tool": operation_key,
+                "args": parameters,
+            })
 
         try:
             result = execution_service.execute(
@@ -228,6 +246,7 @@ def create_tool_from_endpoint(
         workspace_id=workspace_id,
         endpoint_id=endpoint.id,
         has_body=has_body,
+        operation_key=endpoint.operation_key,
     )
 
     return StructuredTool(

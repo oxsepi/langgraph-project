@@ -6,12 +6,12 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.prebuilt import ToolNode
 
 from langgraph_project.graph.nodes import (
     create_agent_node,
     create_data_guard_node,
     create_synthesizer_node,
+    create_tools_node,
 )
 from langgraph_project.graph.routing import route_agent_output
 from langgraph_project.graph.state import AgentState
@@ -29,7 +29,7 @@ def build_agent_graph(
     builder = StateGraph(AgentState)
 
     builder.add_node("agent", create_agent_node(model, tools, system_prompt=system_prompt))
-    builder.add_node("tools", ToolNode(tools))
+    builder.add_node("tools", create_tools_node(tools))
     builder.add_node("process_and_guard", create_data_guard_node(rules_by_metric))
 
     builder.add_edge(START, "agent")

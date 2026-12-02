@@ -378,10 +378,22 @@ def generate_agent_events(
     workspace_id: uuid.UUID,
     session_id: uuid.UUID | None = None,
     prompt: str = "",
+    context_meta: dict[str, Any] | None = None,
 ) -> Generator[str, None, None]:
     """Yield Server-Sent Events (SSE) representing agent execution steps and persist observability logs."""
     prompt_str = prompt or (initial_state["messages"][-1].content if initial_state.get("messages") else "")
     yield f"data: {json.dumps({'event': 'start', 'prompt': prompt_str, 'workspace_id': str(workspace_id), 'session_id': str(session_id) if session_id else None}, ensure_ascii=False)}\n\n"
+
+    meta = context_meta or {}
+    context_payload = {
+        "event": "context_loaded",
+        "tools_count": meta.get("tools_count", 0),
+        "tool_names": meta.get("tool_names", []),
+        "memory_turns": meta.get("memory_turns", 0),
+        "has_summary": meta.get("has_summary", False),
+        "rules_count": meta.get("rules_count", 0),
+    }
+    yield f"data: {json.dumps(context_payload, ensure_ascii=False)}\n\n"
 
     start_time = time.perf_counter()
     collected_steps: list[dict[str, Any]] = []
@@ -389,16 +401,32 @@ def generate_agent_events(
     has_critical_violation = False
     last_ai_content = ""
     last_tools_results: list[dict[str, Any]] = []
+    last_plan_count = 0
 
     try:
-        for chunk in graph.stream(initial_state, stream_mode="updates", config={"recursion_limit": 25}):
+        for mode, chunk in graph.stream(
+            initial_state,
+            stream_mode=["updates", "custom"],
+            config={"recursion_limit": 25},
+        ):
+            if mode == "custom":
+                if isinstance(chunk, dict):
+                    yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                continue
+
             for node_name, node_update in chunk.items():
+                if not isinstance(node_update, dict):
+                    continue
+
                 if "plan" in node_update and node_update["plan"]:
-                    plan_event = {
-                        "event": "plan_created",
-                        "plan": node_update["plan"],
-                    }
-                    yield f"data: {json.dumps(plan_event, ensure_ascii=False)}\n\n"
+                    plan_items = node_update["plan"]
+                    if len(plan_items) > last_plan_count:
+                        last_plan_count = len(plan_items)
+                        plan_event = {
+                            "event": "plan_created",
+                            "plan": plan_items,
+                        }
+                        yield f"data: {json.dumps(plan_event, ensure_ascii=False)}\n\n"
 
                 if node_name == "agent":
                     messages = node_update.get("messages", [])
@@ -502,6 +530,14 @@ def generate_agent_events(
                             })
                             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
+                    guard_payload = {
+                        "event": "guard_checked",
+                        "alerts": alerts,
+                        "has_critical_violation": has_crit,
+                        "rules_evaluated": meta.get("rules_count", 0),
+                    }
+                    yield f"data: {json.dumps(guard_payload, ensure_ascii=False)}\n\n"
+
         latency = (time.perf_counter() - start_time) * 1000.0
         save_agent_run_and_audit(
             workspace_id=workspace_id,
@@ -575,6 +611,14 @@ def stream_agent_query(
         "workspace_id": request.workspace_id,
     }
 
+    context_meta = {
+        "tools_count": len(tools),
+        "tool_names": [t.name for t in tools],
+        "memory_turns": len(recent_messages) // 2,
+        "has_summary": bool(older_summary),
+        "rules_count": sum(len(r) for r in safety_rules.values()),
+    }
+
     return StreamingResponse(
         generate_agent_events(
             graph=graph,
@@ -582,6 +626,12 @@ def stream_agent_query(
             workspace_id=request.workspace_id,
             session_id=request.session_id,
             prompt=request.prompt,
+            context_meta=context_meta,
         ),
         media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
