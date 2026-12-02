@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Generator, Sequence
+import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -17,12 +18,22 @@ from langgraph_project.api.schemas import (
     AuditEventItemResponse,
     CreateAPISourceRequest,
     CreateEndpointRequest,
+    OpenAPIPreviewAuth,
+    OpenAPIPreviewEndpoint,
+    OpenAPIPreviewParameter,
+    OpenAPIPreviewResponse,
     UpdateEndpointRequest,
     EndpointItemResponse,
     RuleInput,
     RuleItemResponse,
     WorkspaceItemResponse,
     UpdateWorkspaceRequest,
+)
+from langgraph_project.application.exceptions import ResourceNotFoundError
+from langgraph_project.application.openapi_import_service import (
+    OpenAPIImportError,
+    OpenAPIImportService,
+    ParsedAuthSpec,
 )
 from langgraph_project.database.models.agent_run import AgentRun
 from langgraph_project.database.models.api_endpoint import (
@@ -345,6 +356,165 @@ def create_workspace_source(
         auth_header=payload.auth.header_name if auth_type == "api_key" else None,
         auth_param=payload.auth.param_name,
         auth_placement=payload.auth.placement,
+        endpoints_count=endpoints_created,
+        created_at=source.created_at.isoformat() if source.created_at else "",
+    )
+
+
+@router.post(
+    "/workspaces/{workspace_id}/sources/import/preview",
+    response_model=OpenAPIPreviewResponse,
+)
+def preview_openapi_source_import(
+    workspace_id: uuid.UUID,
+    file: UploadFile = File(...),
+    session: Session = Depends(get_db_session),
+) -> OpenAPIPreviewResponse:
+    """Dry-run preview of an OpenAPI/Swagger JSON or YAML file before registering endpoints."""
+    workspace = session.scalars(
+        select(Workspace).where(Workspace.id == workspace_id)
+    ).first()
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{workspace_id}' not found.",
+        )
+
+    raw_bytes = file.file.read()
+    try:
+        parsed = OpenAPIImportService.parse_spec_bytes(raw_bytes, filename=file.filename)
+    except OpenAPIImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    return OpenAPIPreviewResponse(
+        spec_version=parsed.spec_version,
+        source_name=parsed.source_name,
+        version=parsed.version,
+        description=parsed.description,
+        base_url=parsed.base_url,
+        auth=OpenAPIPreviewAuth(
+            auth_type=parsed.auth.auth_type,
+            header_name=parsed.auth.header_name,
+            param_name=parsed.auth.param_name,
+            placement=parsed.auth.placement,
+            secret_ref=parsed.auth.secret_ref,
+        ),
+        endpoints=[
+            OpenAPIPreviewEndpoint(
+                operation_key=ep.operation_key,
+                name=ep.name,
+                http_method=ep.http_method,
+                path=ep.path,
+                description=ep.description,
+                parameters=[
+                    OpenAPIPreviewParameter(
+                        name=p.name,
+                        location=p.location,
+                        data_type=p.data_type,
+                        is_required=p.is_required,
+                        default_value=p.default_value,
+                        description=p.description,
+                    )
+                    for p in ep.parameters
+                ],
+                has_request_body=ep.request_body_schema is not None,
+                has_response_schema=ep.response_schema is not None,
+            )
+            for ep in parsed.endpoints
+        ],
+        warnings=parsed.warnings,
+    )
+
+
+@router.post(
+    "/workspaces/{workspace_id}/sources/import",
+    response_model=APISourceItemResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def import_openapi_source(
+    workspace_id: uuid.UUID,
+    file: UploadFile = File(...),
+    source_name: Annotated[str | None, Form()] = None,
+    base_url: Annotated[str | None, Form()] = None,
+    selected_operation_keys: Annotated[str | None, Form()] = None,
+    auth_type: Annotated[str | None, Form()] = None,
+    header_name: Annotated[str | None, Form()] = None,
+    param_name: Annotated[str | None, Form()] = None,
+    placement: Annotated[str | None, Form()] = None,
+    secret_ref: Annotated[str | None, Form()] = None,
+    secret_value: Annotated[str | None, Form()] = None,
+    session: Session = Depends(get_db_session),
+) -> APISourceItemResponse:
+    """Import an OpenAPI/Swagger JSON or YAML file as an APISource with selected endpoints."""
+    raw_bytes = file.file.read()
+    try:
+        parsed = OpenAPIImportService.parse_spec_bytes(raw_bytes, filename=file.filename)
+    except OpenAPIImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    selected_keys: set[str] | None = None
+    if selected_operation_keys is not None and selected_operation_keys.strip():
+        try:
+            decoded = json.loads(selected_operation_keys)
+            if isinstance(decoded, list):
+                selected_keys = {str(k) for k in decoded}
+        except json.JSONDecodeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="selected_operation_keys must be a JSON array of strings.",
+            ) from exc
+
+    auth_override: ParsedAuthSpec | None = None
+    if auth_type is not None:
+        auth_override = ParsedAuthSpec(
+            auth_type=auth_type.strip(),
+            header_name=(header_name or parsed.auth.header_name).strip(),
+            param_name=(param_name or parsed.auth.param_name).strip(),
+            placement=(placement or parsed.auth.placement).strip(),
+            secret_ref=(secret_ref.strip() if secret_ref else parsed.auth.secret_ref),
+        )
+
+    try:
+        source, endpoints_created = OpenAPIImportService.import_to_workspace(
+            session=session,
+            workspace_id=workspace_id,
+            parsed=parsed,
+            selected_operation_keys=selected_keys,
+            source_name_override=source_name,
+            base_url_override=base_url,
+            auth_override=auth_override,
+            secret_value=secret_value,
+        )
+    except ResourceNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except OpenAPIImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    effective_auth = auth_override or parsed.auth
+    return APISourceItemResponse(
+        id=source.id,
+        workspace_id=source.workspace_id,
+        name=source.name,
+        base_url=source.base_url,
+        version=source.version,
+        status=source.status,
+        description=source.description,
+        auth_type=effective_auth.auth_type,
+        auth_header=effective_auth.header_name if effective_auth.auth_type == "api_key" else None,
+        auth_param=effective_auth.param_name,
+        auth_placement=effective_auth.placement,
         endpoints_count=endpoints_created,
         created_at=source.created_at.isoformat() if source.created_at else "",
     )

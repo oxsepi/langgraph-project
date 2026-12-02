@@ -205,3 +205,46 @@ class AgentRunItemResponse(BaseModel):
     final_response: str | None = None
     created_at: str
 
+
+class OpenAPIPreviewParameter(BaseModel):
+    """Parsed parameter preview item from an OpenAPI/Swagger file."""
+    name: str
+    location: str
+    data_type: str
+    is_required: bool
+    default_value: Any = None
+    description: str | None = None
+
+
+class OpenAPIPreviewEndpoint(BaseModel):
+    """Parsed endpoint preview item from an OpenAPI/Swagger file."""
+    operation_key: str
+    name: str
+    http_method: str
+    path: str
+    description: str
+    parameters: list[OpenAPIPreviewParameter] = Field(default_factory=list)
+    has_request_body: bool = False
+    has_response_schema: bool = False
+
+
+class OpenAPIPreviewAuth(BaseModel):
+    """Inferred authentication configuration from specification."""
+    auth_type: str = "none"
+    header_name: str = "X-API-Key"
+    param_name: str = "api_key"
+    placement: str = "header"
+    secret_ref: str | None = None
+
+
+class OpenAPIPreviewResponse(BaseModel):
+    """Dry-run preview response for an uploaded OpenAPI/Swagger specification."""
+    spec_version: str
+    source_name: str
+    version: str
+    description: str | None = None
+    base_url: str
+    auth: OpenAPIPreviewAuth
+    endpoints: list[OpenAPIPreviewEndpoint] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+

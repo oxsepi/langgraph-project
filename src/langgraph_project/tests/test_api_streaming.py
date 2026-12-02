@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 import json
+import threading
 from typing import Any, Callable, Sequence
 from unittest.mock import MagicMock, patch
 import uuid
@@ -187,6 +188,38 @@ def test_generate_agent_events_stream():
 
     # Last line is standard SSE termination signal
     assert events[-1] == "data: [DONE]\n\n"
+
+
+def test_node_started_is_emitted_before_the_model_returns():
+    """The live graph must see agent start while the model call is still blocked."""
+    workspace_id = uuid.uuid4()
+    release_model = threading.Event()
+    agent_started = threading.Event()
+
+    class BlockingChatModel(ScriptedChatModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            assert release_model.wait(timeout=3), "model was released before the test finished"
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    model = BlockingChatModel(responses=[AIMessage(content="Finished after the live event.")])
+    graph = build_agent_graph(model=model, tools=[])
+    initial_state = {
+        "messages": [HumanMessage(content="Say hello")],
+        "workspace_id": workspace_id,
+    }
+
+    def consume() -> None:
+        for raw in generate_agent_events(graph, initial_state, workspace_id):
+            if '"node_started"' in raw and '"node": "agent"' in raw:
+                agent_started.set()
+
+    worker = threading.Thread(target=consume, daemon=True)
+    worker.start()
+    try:
+        assert agent_started.wait(timeout=2), "node_started was not streamed before the model returned"
+    finally:
+        release_model.set()
+        worker.join(timeout=3)
 
 
 def test_stream_agent_query_endpoint():
