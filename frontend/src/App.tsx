@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { flushSync } from "react-dom";
 import { Header } from "./components/layout/Header";
 import { Navbar, TabType } from "./components/layout/Navbar";
 import { PromptConsole } from "./components/operation/PromptConsole";
@@ -240,117 +241,344 @@ export default function App(): JSX.Element {
         {
           onEvent: (event: AgentStreamEvent) => {
             const now = new Date().toLocaleTimeString();
+            const nowMs = performance.now();
 
-            if (event.event === "start") {
-              setExecutionSteps((prev) => [
-                ...prev,
-                {
-                  id: `step-${Date.now()}-${stepCounter}`,
-                  index: stepCounter++,
-                  type: "start",
-                  title: "Mission Initialized",
-                  detail: `Prompt dispatched: "${event.prompt}"`,
-                  timestamp: now,
-                },
-              ]);
-            } else if (event.event === "plan_created") {
-              setMissionPlan(event.plan);
-              setExecutionSteps((prev) => [
-                ...prev,
-                {
-                  id: `step-${Date.now()}-${stepCounter}`,
-                  index: stepCounter++,
-                  type: "plan",
-                  title: "Mission Plan Decomposed",
-                  detail: `${event.plan.length} sub-tasks scheduled for execution.`,
-                  plan: event.plan,
-                  timestamp: now,
-                },
-              ]);
-            } else if (event.event === "tool_call") {
-              setMissionPlan((prev) =>
-                prev.map((p) =>
-                  p.tool === event.tool ? { ...p, status: "executing" as const } : p
-                )
-              );
-              setExecutionSteps((prev) => [
-                ...prev,
-                {
-                  id: `step-${Date.now()}-${stepCounter}`,
-                  index: stepCounter++,
-                  type: "tool_call",
-                  title: `Tool Dispatched: ${event.tool}`,
-                  toolName: event.tool,
-                  args: event.args,
-                  timestamp: now,
-                },
-              ]);
-            } else if (event.event === "tool_result") {
-              if (event.alerts && event.alerts.length > 0) {
-                setAlerts((prev) => [...prev, ...event.alerts]);
+            // flushSync forces each SSE event to trigger an immediate synchronous
+            // re-render so every LangGraph stage updates live as it executes.
+            flushSync(() => {
+              if (event.event === "start") {
+                setExecutionSteps((prev) => [
+                  ...prev,
+                  {
+                    id: `step-${Date.now()}-${stepCounter}`,
+                    index: stepCounter++,
+                    type: "start",
+                    status: "completed",
+                    title: "Directive Input",
+                    subtitle: event.prompt.length > 36 ? `${event.prompt.slice(0, 36)}...` : event.prompt,
+                    detail: `Prompt dispatched: "${event.prompt}"`,
+                    timestamp: now,
+                    startedAtMs: nowMs,
+                  },
+                ]);
+              } else if (event.event === "context_loaded") {
+                const summaryParts = [
+                  `${event.tools_count} tools`,
+                  `${event.memory_turns} mem turns`,
+                  `${event.rules_count} rules`,
+                ];
+                setExecutionSteps((prev) => [
+                  ...prev,
+                  {
+                    id: `step-${Date.now()}-${stepCounter}`,
+                    index: stepCounter++,
+                    type: "context",
+                    status: "completed",
+                    title: "Context & Memory",
+                    subtitle: summaryParts.join(" · "),
+                    detail: JSON.stringify(
+                      {
+                        tools_count: event.tools_count,
+                        tool_names: event.tool_names,
+                        memory_turns: event.memory_turns,
+                        has_summary: event.has_summary,
+                        rules_count: event.rules_count,
+                      },
+                      null,
+                      2
+                    ),
+                    timestamp: now,
+                    startedAtMs: nowMs,
+                  },
+                ]);
+              } else if (event.event === "node_started") {
+                if (event.node === "agent") {
+                  setExecutionSteps((prev) => [
+                    ...prev,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "agent",
+                      status: "running",
+                      title: event.title || "Agent Reasoning",
+                      subtitle: event.stage === "synthesis" ? "Synthesizing..." : "Planning...",
+                      detail: event.detail,
+                      round: event.round,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ]);
+                } else if (event.node === "process_and_guard") {
+                  setExecutionSteps((prev) => [
+                    ...prev,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "guard",
+                      status: "running",
+                      title: event.title || "Safety & Data Guard",
+                      subtitle: "Validating thresholds...",
+                      detail: event.detail,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ]);
+                }
+              } else if (event.event === "plan_created") {
+                setMissionPlan(event.plan);
+                setExecutionSteps((prev) => {
+                  const updated = prev.map((s) =>
+                    s.type === "agent" && s.status === "running"
+                      ? {
+                          ...s,
+                          status: "completed" as const,
+                          subtitle: `Dispatched ${event.plan.length} task(s)`,
+                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                        }
+                      : s
+                  );
+                  return [
+                    ...updated,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "plan",
+                      status: "completed",
+                      title: "Mission Plan",
+                      subtitle: `${event.plan.length} sub-task(s)`,
+                      detail: `${event.plan.length} sub-tasks scheduled for execution.`,
+                      plan: event.plan,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ];
+                });
+              } else if (event.event === "tool_call") {
+                setMissionPlan((prev) =>
+                  prev.map((p) =>
+                    p.tool === event.tool ? { ...p, status: "executing" as const } : p
+                  )
+                );
+                setExecutionSteps((prev) => {
+                  const updated = prev.map((s) =>
+                    s.type === "agent" && s.status === "running"
+                      ? {
+                          ...s,
+                          status: "completed" as const,
+                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                        }
+                      : s
+                  );
+                  return [
+                    ...updated,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "tool_call",
+                      status: "running",
+                      title: `Tool: ${event.tool}`,
+                      toolName: event.tool,
+                      args: event.args,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ];
+                });
+              } else if (event.event === "tool_executing") {
+                setExecutionSteps((prev) => {
+                  let matched = false;
+                  return prev.map((s) => {
+                    if (!matched && s.type === "tool_call" && s.toolName === event.tool && s.status === "running") {
+                      matched = true;
+                      return {
+                        ...s,
+                        subtitle: "Calling upstream API...",
+                        startedAtMs: nowMs,
+                      };
+                    }
+                    return s;
+                  });
+                });
+              } else if (event.event === "tool_result") {
+                if (event.alerts && event.alerts.length > 0) {
+                  setAlerts((prev) => [...prev, ...event.alerts]);
+                }
+                if (event.has_critical_violation) {
+                  setHasCriticalViolation(true);
+                }
+                setMissionPlan((prev) =>
+                  prev.map((p) =>
+                    p.tool === event.tool_name ? { ...p, status: "completed" as const } : p
+                  )
+                );
+                setExecutionSteps((prev) => {
+                  let callMatched = false;
+                  const withCompletedCall = prev.map((s) => {
+                    if (!callMatched && s.type === "tool_call" && s.toolName === event.tool_name && s.status === "running") {
+                      callMatched = true;
+                      return {
+                        ...s,
+                        status: "completed" as const,
+                        subtitle: "Dispatched",
+                        durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                      };
+                    }
+                    return s;
+                  });
+
+                  const newResultNode: ExecutionGraphNode = {
+                    id: `step-${Date.now()}-${stepCounter}`,
+                    index: stepCounter++,
+                    type: "tool_result",
+                    status: event.has_critical_violation ? "error" : "completed",
+                    title: `Result: ${event.tool_name || "Tool"}`,
+                    toolName: event.tool_name || undefined,
+                    output: event.tool_output,
+                    alerts: event.alerts,
+                    hasCriticalViolation: event.has_critical_violation,
+                    timestamp: now,
+                    startedAtMs: nowMs,
+                  };
+
+                  // Place tool_result before any trailing running guard node so the graph order stays Tools -> Results -> Guard
+                  const lastIdx = withCompletedCall.length - 1;
+                  if (lastIdx >= 0 && withCompletedCall[lastIdx].type === "guard" && withCompletedCall[lastIdx].status === "running") {
+                    return [
+                      ...withCompletedCall.slice(0, lastIdx),
+                      newResultNode,
+                      withCompletedCall[lastIdx],
+                    ];
+                  }
+                  return [...withCompletedCall, newResultNode];
+                });
+              } else if (event.event === "guard_checked") {
+                setExecutionSteps((prev) => {
+                  const hasRunningGuard = prev.some((s) => s.type === "guard" && s.status === "running");
+                  const alertCount = event.alerts?.length ?? 0;
+                  const guardStatus = event.has_critical_violation ? ("error" as const) : ("completed" as const);
+                  const guardSubtitle =
+                    alertCount > 0
+                      ? `${alertCount} violation(s) detected`
+                      : `Passed (${event.rules_evaluated} rules)`;
+                  const guardDetail =
+                    alertCount > 0
+                      ? `${alertCount} threshold violation(s) flagged during inspection.`
+                      : `Evaluated ${event.rules_evaluated} safety rule(s) with zero violations.`;
+
+                  if (hasRunningGuard) {
+                    let updatedOne = false;
+                    return prev.map((s) => {
+                      if (!updatedOne && s.type === "guard" && s.status === "running") {
+                        updatedOne = true;
+                        return {
+                          ...s,
+                          status: guardStatus,
+                          subtitle: guardSubtitle,
+                          detail: guardDetail,
+                          alerts: event.alerts,
+                          hasCriticalViolation: event.has_critical_violation,
+                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                        };
+                      }
+                      return s;
+                    });
+                  }
+                  return [
+                    ...prev,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "guard",
+                      status: guardStatus,
+                      title: "Safety & Data Guard",
+                      subtitle: guardSubtitle,
+                      detail: guardDetail,
+                      alerts: event.alerts,
+                      hasCriticalViolation: event.has_critical_violation,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ];
+                });
+              } else if (event.event === "ai_message") {
+                setFinalResponse(event.content);
+                setExecutionSteps((prev) => {
+                  const hasRunningAgent = prev.some((s) => s.type === "agent" && s.status === "running");
+                  if (hasRunningAgent) {
+                    let updatedOne = false;
+                    return prev.map((s) => {
+                      if (!updatedOne && s.type === "agent" && s.status === "running") {
+                        updatedOne = true;
+                        return {
+                          ...s,
+                          type: "ai_thought" as const,
+                          status: "completed" as const,
+                          title: "Model Synthesis / Reasoning",
+                          subtitle: "Response generated",
+                          detail: event.content,
+                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                        };
+                      }
+                      return s;
+                    });
+                  }
+                  return [
+                    ...prev,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "ai_thought",
+                      status: "completed",
+                      title: "Model Synthesis / Reasoning",
+                      subtitle: "Response generated",
+                      detail: event.content,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ];
+                });
+              } else if (event.event === "completed") {
+                setMissionPlan((prev) => prev.map((p) => ({ ...p, status: "completed" as const })));
+                setExecutionSteps((prev) => [
+                  ...prev.map((s) =>
+                    s.status === "running"
+                      ? {
+                          ...s,
+                          status: "completed" as const,
+                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                        }
+                      : s
+                  ),
+                  {
+                    id: `step-${Date.now()}-${stepCounter}`,
+                    index: stepCounter++,
+                    type: "completed",
+                    status: "completed",
+                    title: "Execution Completed",
+                    subtitle: "Audit saved",
+                    detail: "All graph cycles and tools resolved successfully.",
+                    timestamp: now,
+                    startedAtMs: nowMs,
+                  },
+                ]);
+              } else if (event.event === "error") {
+                setExecutionSteps((prev) => [
+                  ...prev.map((s) =>
+                    s.status === "running" ? { ...s, status: "error" as const } : s
+                  ),
+                  {
+                    id: `step-${Date.now()}-${stepCounter}`,
+                    index: stepCounter++,
+                    type: "error",
+                    status: "error",
+                    title: "Execution Error",
+                    detail: event.message,
+                    timestamp: now,
+                    startedAtMs: nowMs,
+                  },
+                ]);
               }
-              if (event.has_critical_violation) {
-                setHasCriticalViolation(true);
-              }
-
-              setMissionPlan((prev) =>
-                prev.map((p) =>
-                  p.tool === event.tool_name ? { ...p, status: "completed" as const } : p
-                )
-              );
-
-              setExecutionSteps((prev) => [
-                ...prev,
-                {
-                  id: `step-${Date.now()}-${stepCounter}`,
-                  index: stepCounter++,
-                  type: "tool_result",
-                  title: `Result Received: ${event.tool_name || "Tool"}`,
-                  toolName: event.tool_name || undefined,
-                  output: event.tool_output,
-                  alerts: event.alerts,
-                  hasCriticalViolation: event.has_critical_violation,
-                  timestamp: now,
-                },
-              ]);
-            } else if (event.event === "ai_message") {
-              setFinalResponse(event.content);
-              setExecutionSteps((prev) => [
-                ...prev,
-                {
-                  id: `step-${Date.now()}-${stepCounter}`,
-                  index: stepCounter++,
-                  type: "ai_thought",
-                  title: "Model Synthesis / Reasoning",
-                  detail: event.content,
-                  timestamp: now,
-                },
-              ]);
-            } else if (event.event === "completed") {
-              setExecutionSteps((prev) => [
-                ...prev,
-                {
-                  id: `step-${Date.now()}-${stepCounter}`,
-                  index: stepCounter++,
-                  type: "completed",
-                  title: "Execution Completed",
-                  detail: "All graph cycles and tools resolved successfully.",
-                  timestamp: now,
-                },
-              ]);
-            } else if (event.event === "error") {
-              setExecutionSteps((prev) => [
-                ...prev,
-                {
-                  id: `step-${Date.now()}-${stepCounter}`,
-                  index: stepCounter++,
-                  type: "error",
-                  title: "Execution Error",
-                  detail: event.message,
-                  timestamp: now,
-                },
-              ]);
-            }
+            }); // end flushSync
           },
           onError: (err) => {
             console.error("Stream execution error:", err);

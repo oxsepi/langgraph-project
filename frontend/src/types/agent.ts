@@ -39,6 +39,38 @@ export interface StartEvent {
   session_id?: string | null;
 }
 
+export interface ContextLoadedEvent {
+  event: "context_loaded";
+  tools_count: number;
+  tool_names: string[];
+  memory_turns: number;
+  has_summary: boolean;
+  rules_count: number;
+}
+
+export interface NodeStartedEvent {
+  event: "node_started";
+  node: "agent" | "tools" | "process_and_guard";
+  round?: number;
+  stage: string;
+  title: string;
+  detail?: string;
+  tools?: string[];
+}
+
+export interface ToolExecutingEvent {
+  event: "tool_executing";
+  tool: string;
+  args?: Record<string, unknown>;
+}
+
+export interface GuardCheckedEvent {
+  event: "guard_checked";
+  alerts: SafetyAlert[];
+  has_critical_violation: boolean;
+  rules_evaluated: number;
+}
+
 export interface PlanCreatedEvent {
   event: "plan_created";
   plan: PlanItem[];
@@ -76,6 +108,10 @@ export interface ErrorEvent {
 
 export type AgentStreamEvent =
   | StartEvent
+  | ContextLoadedEvent
+  | NodeStartedEvent
+  | ToolExecutingEvent
+  | GuardCheckedEvent
   | PlanCreatedEvent
   | ToolCallEvent
   | ToolResultEvent

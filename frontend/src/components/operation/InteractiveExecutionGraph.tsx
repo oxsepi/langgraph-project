@@ -21,7 +21,18 @@ import { PlanItem } from "../../types/agent";
 export interface ExecutionGraphNode {
   id: string;
   index: number;
-  type: "start" | "plan" | "tool_call" | "tool_result" | "guard" | "ai_thought" | "completed" | "error";
+  type:
+    | "start"
+    | "context"
+    | "agent"
+    | "plan"
+    | "tool_call"
+    | "tool_result"
+    | "guard"
+    | "ai_thought"
+    | "completed"
+    | "error";
+  status?: "running" | "completed" | "error";
   title: string;
   subtitle?: string;
   detail?: string;
@@ -31,6 +42,9 @@ export interface ExecutionGraphNode {
   alerts?: SafetyAlert[];
   hasCriticalViolation?: boolean;
   timestamp: string;
+  startedAtMs?: number;
+  durationMs?: number;
+  round?: number;
   plan?: PlanItem[];
 }
 

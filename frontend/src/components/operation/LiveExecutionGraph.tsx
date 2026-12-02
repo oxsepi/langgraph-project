@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   ReactFlow,
   Node,
@@ -23,43 +23,35 @@ import {
   CheckCircle2,
   AlertOctagon,
   ShieldAlert,
+  ShieldCheck,
   Loader2,
   Clock,
   Terminal,
   ListTodo,
   Activity,
   Layers,
+  Database,
   X,
 } from "lucide-react";
 import { ExecutionGraphNode } from "./InteractiveExecutionGraph";
 import { PlanItem } from "../../types/agent";
 
 // ── Layout constants ─────────────────────────────────────────────────────────
-const COL_GAP = 240;  // horizontal gap between columns
-const ROW_H   = 110;  // vertical gap between parallel tool rows
-const NODE_W  = 210;  // node width
-
-// Fixed column indices (stable positions, no jumps during streaming)
-const COL_IDX: Record<string, number> = {
-  start:       0,
-  plan:        1,
-  tool_call:   2,
-  tool_result: 3,
-  ai_thought:  4,
-  guard:       4,
-  completed:   5,
-  error:       5,
-};
+const COL_GAP = 250; // horizontal gap between columns
+const ROW_H   = 112; // vertical gap between parallel nodes
+const NODE_W  = 216; // node width
 
 // ── Node color palette ───────────────────────────────────────────────────────
 interface Palette { border: string; glow: string; icon: string }
 
 const PALETTE: Record<string, Palette> = {
   start:       { border: "#3b82f6", glow: "#1d4ed8", icon: "#93c5fd" },
+  context:     { border: "#06b6d4", glow: "#0e7490", icon: "#67e8f9" },
+  agent:       { border: "#6366f1", glow: "#4338ca", icon: "#a5b4fc" },
   plan:        { border: "#a855f7", glow: "#7c3aed", icon: "#d8b4fe" },
   tool_call:   { border: "#f59e0b", glow: "#b45309", icon: "#fcd34d" },
   tool_result: { border: "#10b981", glow: "#047857", icon: "#6ee7b7" },
-  guard:       { border: "#ef4444", glow: "#b91c1c", icon: "#fca5a5" },
+  guard:       { border: "#14b8a6", glow: "#0f766e", icon: "#5eead4" },
   ai_thought:  { border: "#6366f1", glow: "#4338ca", icon: "#a5b4fc" },
   completed:   { border: "#22c55e", glow: "#15803d", icon: "#86efac" },
   error:       { border: "#ef4444", glow: "#b91c1c", icon: "#fca5a5" },
@@ -67,6 +59,13 @@ const PALETTE: Record<string, Palette> = {
 
 // ── React Flow custom CSS overrides injected once ────────────────────────────
 const RF_DARK_STYLES = `
+  @keyframes rf-node-pulse {
+    0%, 100% { box-shadow: 0 0 12px rgba(245, 158, 11, 0.35); }
+    50%      { box-shadow: 0 0 24px rgba(245, 158, 11, 0.75); }
+  }
+  .rf-node-running {
+    animation: rf-node-pulse 1.4s ease-in-out infinite;
+  }
   .rf-dark .react-flow__controls {
     background: #0f172a !important;
     border: 1px solid #1e293b !important;
@@ -104,25 +103,41 @@ function injectStyles() {
   }
 }
 
+function formatDuration(ms?: number): string | null {
+  if (ms === undefined || ms === null) return null;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(2)}s`;
+}
+
 // ── Custom Node component ────────────────────────────────────────────────────
 function ExecutionFlowNode({ data, selected }: NodeProps) {
-  const step       = data.step as ExecutionGraphNode;
-  const isLatest   = !!data.isLatest;
-  const isStreaming = !!data.isStreaming;
+  const step = data.step as ExecutionGraphNode;
+  const isRunning = step.status === "running" || (!!data.isLatest && !!data.isStreaming && step.status !== "completed" && step.status !== "error");
+  const isError = step.status === "error" || step.type === "error" || !!step.hasCriticalViolation;
 
-  const pal: Palette = PALETTE[step.type] ?? PALETTE.start;
+  const basePal: Palette = isError
+    ? PALETTE.error
+    : (PALETTE[step.type] ?? PALETTE.start);
+
+  const pal: Palette = isRunning
+    ? { border: "#f59e0b", glow: "#b45309", icon: "#fcd34d" }
+    : basePal;
+
+  const durationText = formatDuration(step.durationMs);
 
   function NodeIcon() {
-    if (isLatest && isStreaming) {
+    if (isRunning) {
       return <Loader2 size={13} color={pal.icon} className="animate-spin" />;
     }
     const p = { size: 13, color: pal.icon };
     switch (step.type) {
       case "start":       return <Terminal {...p} />;
+      case "context":     return <Database {...p} />;
+      case "agent":       return <Brain {...p} />;
       case "plan":        return <ListTodo {...p} />;
       case "tool_call":   return <Wrench {...p} />;
       case "tool_result": return <Activity {...p} />;
-      case "guard":       return <ShieldAlert {...p} />;
+      case "guard":       return isError ? <ShieldAlert {...p} /> : <ShieldCheck {...p} />;
       case "ai_thought":  return <Brain {...p} />;
       case "completed":   return <CheckCircle2 {...p} />;
       case "error":       return <AlertOctagon {...p} />;
@@ -132,13 +147,14 @@ function ExecutionFlowNode({ data, selected }: NodeProps) {
 
   return (
     <div
+      className={isRunning ? "rf-node-running" : undefined}
       style={{
         width:        NODE_W,
         background:   "#080f20",
-        border:       `1.5px solid ${selected ? "#ffffff55" : pal.border}`,
+        border:       `1.5px solid ${selected ? "#ffffff88" : pal.border}`,
         borderRadius: 10,
         padding:      "10px 13px",
-        boxShadow:    `0 0 ${selected ? 22 : 12}px ${pal.glow}55`,
+        boxShadow:    isRunning ? undefined : `0 0 ${selected ? 22 : 12}px ${pal.glow}55`,
         cursor:       "pointer",
         fontFamily:   "ui-monospace, 'JetBrains Mono', monospace",
         userSelect:   "none",
@@ -153,24 +169,41 @@ function ExecutionFlowNode({ data, selected }: NodeProps) {
       />
 
       {/* Title row */}
-      <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 3 }}>
-        <NodeIcon />
-        <span style={{
-          color:         "#f1f5f9",
-          fontSize:      9.5,
-          fontWeight:    700,
-          textTransform: "uppercase",
-          letterSpacing: "0.07em",
-          lineHeight:    1.3,
-        }}>
-          {step.title}
-        </span>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, marginBottom: 3 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+          <NodeIcon />
+          <span style={{
+            color:         "#f1f5f9",
+            fontSize:      9.5,
+            fontWeight:    700,
+            textTransform: "uppercase",
+            letterSpacing: "0.06em",
+            lineHeight:    1.3,
+            overflow:      "hidden",
+            textOverflow:  "ellipsis",
+            whiteSpace:    "nowrap",
+          }}>
+            {step.title}
+          </span>
+        </div>
+        {isRunning && (
+          <span style={{
+            fontSize: 7, color: "#fcd34d", fontWeight: 700,
+            background: "#451a03", border: "1px solid #b45309",
+            borderRadius: 4, padding: "1px 4px", flexShrink: 0,
+          }}>
+            LIVE
+          </span>
+        )}
       </div>
 
-      {/* Tool name */}
-      {step.toolName && (
-        <div style={{ marginLeft: 20, color: pal.icon, fontSize: 8.5, opacity: 0.9, marginBottom: 2 }}>
-          {step.toolName}
+      {/* Tool name / Subtitle */}
+      {(step.toolName || step.subtitle) && (
+        <div style={{
+          marginLeft: 19, color: pal.icon, fontSize: 8.5, opacity: 0.9,
+          marginBottom: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap",
+        }}>
+          {step.toolName || step.subtitle}
         </div>
       )}
 
@@ -184,9 +217,15 @@ function ExecutionFlowNode({ data, selected }: NodeProps) {
         </div>
       )}
 
-      {/* Timestamp */}
-      <div style={{ color: "#334155", fontSize: 7.5, marginTop: 5 }}>
-        {step.timestamp}
+      {/* Footer: timestamp + duration */}
+      <div style={{
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        color: "#475569", fontSize: 7.5, marginTop: 5,
+      }}>
+        <span>{step.timestamp}</span>
+        {durationText && (
+          <span style={{ color: "#64748b" }}>{durationText}</span>
+        )}
       </div>
 
       <Handle
@@ -200,7 +239,7 @@ function ExecutionFlowNode({ data, selected }: NodeProps) {
 
 const nodeTypes = { executionNode: ExecutionFlowNode };
 
-// ── Layout builder: maps ExecutionGraphNode[] → ReactFlow nodes + edges ──────
+// ── Dynamic layout builder: arranges all rounds cleanly with zero blank gaps ──
 function buildLayout(
   steps: ExecutionGraphNode[],
   isStreaming: boolean,
@@ -212,104 +251,130 @@ function buildLayout(
 
   const latestId = steps[steps.length - 1].id;
 
-  const startStep       = steps.find(s => s.type === "start");
-  const planStep        = steps.find(s => s.type === "plan");
-  const toolCallSteps   = steps.filter(s => s.type === "tool_call");
-  const toolResultSteps = steps.filter(s => s.type === "tool_result");
-  const aiThoughtStep   = steps.find(s => s.type === "ai_thought");
-  const guardStep       = steps.find(s => s.type === "guard");
-  const completedStep   = steps.find(s => s.type === "completed" || s.type === "error");
+  // Determine vertical height based on max parallel tool fan-out across rounds
+  let maxBatch = 1;
+  let curBatch = 0;
+  for (const s of steps) {
+    if (s.type === "tool_call") {
+      curBatch += 1;
+      if (curBatch > maxBatch) maxBatch = curBatch;
+    } else {
+      curBatch = 0;
+    }
+  }
+  const centerY = ((maxBatch - 1) * ROW_H) / 2;
 
-  // Vertical centering based on number of parallel tool rows
-  const numRows  = Math.max(toolCallSteps.length, toolResultSteps.length, 1);
-  const centerY  = ((numRows - 1) * ROW_H) / 2;
-
-  // ── Helpers ──────────────────────────────────────────────────────────────
-  function addNode(step: ExecutionGraphNode, colIdx: number, y: number) {
+  function pushNode(step: ExecutionGraphNode, colIdx: number, y: number) {
+    const isLatest = step.id === latestId;
     nodes.push({
       id:       step.id,
       type:     "executionNode",
       position: { x: colIdx * COL_GAP, y },
-      data:     { step, isLatest: step.id === latestId, isStreaming },
+      data:     { step, isLatest, isStreaming },
     });
   }
 
-  function addEdge(src: string, tgt: string) {
+  function pushEdge(src: string, tgt: string, active: boolean) {
     edges.push({
       id:       `e-${src}-${tgt}`,
       source:   src,
       target:   tgt,
       type:     "smoothstep",
-      animated: isStreaming,
+      animated: active,
       markerEnd: {
         type:   MarkerType.ArrowClosed,
         width:  13,
         height: 13,
-        color:  "#334155",
+        color:  active ? "#f59e0b" : "#334155",
       },
-      style: { stroke: "#334155", strokeWidth: 1.5 },
+      style: { stroke: active ? "#f59e0b" : "#334155", strokeWidth: 1.5 },
     });
   }
 
-  // ── Place nodes in columns ────────────────────────────────────────────────
-  if (startStep) {
-    addNode(startStep, COL_IDX.start, centerY);
-  }
+  let col = 0;
+  let prevLayerIds: string[] = [];
+  let i = 0;
 
-  if (planStep) {
-    addNode(planStep, COL_IDX.plan, centerY);
-    if (startStep) addEdge(startStep.id, planStep.id);
-  }
+  while (i < steps.length) {
+    const step = steps[i];
 
-  // Tool calls: stacked vertically in col 2
-  toolCallSteps.forEach((step, i) => {
-    addNode(step, COL_IDX.tool_call, i * ROW_H);
-    const parent = planStep ?? startStep;
-    if (parent) addEdge(parent.id, step.id);
-  });
+    // Group consecutive tool_call nodes in the same round as a vertical column
+    if (step.type === "tool_call") {
+      const toolCallBatch: ExecutionGraphNode[] = [];
+      while (i < steps.length && steps[i].type === "tool_call") {
+        toolCallBatch.push(steps[i]);
+        i += 1;
+      }
 
-  // Tool results: col 3, same row as matching tool_call
-  toolResultSteps.forEach((step, i) => {
-    addNode(step, COL_IDX.tool_result, i * ROW_H);
-    if (toolCallSteps[i]) {
-      addEdge(toolCallSteps[i].id, step.id);
-    } else {
-      const parent = planStep ?? startStep;
-      if (parent) addEdge(parent.id, step.id);
+      const startY = centerY - ((toolCallBatch.length - 1) * ROW_H) / 2;
+      const callIds: string[] = [];
+      toolCallBatch.forEach((tc, idx) => {
+        pushNode(tc, col, startY + idx * ROW_H);
+        callIds.push(tc.id);
+        prevLayerIds.forEach((pid) => {
+          pushEdge(pid, tc.id, isStreaming && tc.status === "running");
+        });
+      });
+      col += 1;
+
+      // Consume matching consecutive tool_result nodes right beside tool_calls
+      if (i < steps.length && steps[i].type === "tool_result") {
+        const resultBatch: ExecutionGraphNode[] = [];
+        while (i < steps.length && steps[i].type === "tool_result") {
+          resultBatch.push(steps[i]);
+          i += 1;
+        }
+        const resStartY = centerY - ((resultBatch.length - 1) * ROW_H) / 2;
+        const resultIds: string[] = [];
+        resultBatch.forEach((tr, idx) => {
+          pushNode(tr, col, resStartY + idx * ROW_H);
+          resultIds.push(tr.id);
+          const matchingCall = toolCallBatch.find(
+            (tc, cIdx) =>
+              (tc.toolName && tc.toolName === tr.toolName && cIdx === idx) ||
+              cIdx === idx
+          ) ?? toolCallBatch[0];
+          if (matchingCall) {
+            pushEdge(matchingCall.id, tr.id, isStreaming && tr.id === latestId);
+          }
+        });
+        prevLayerIds = resultIds;
+        col += 1;
+      } else {
+        prevLayerIds = callIds;
+      }
+      continue;
     }
-  });
 
-  // Guard node (rarely emitted as explicit event, but supported)
-  if (guardStep) {
-    addNode(guardStep, COL_IDX.guard, centerY - ROW_H / 2);
-    if (toolResultSteps.length > 0) {
-      toolResultSteps.forEach(tr => addEdge(tr.id, guardStep.id));
+    // Group stray consecutive tool_result nodes if emitted out of batch
+    if (step.type === "tool_result") {
+      const resultBatch: ExecutionGraphNode[] = [];
+      while (i < steps.length && steps[i].type === "tool_result") {
+        resultBatch.push(steps[i]);
+        i += 1;
+      }
+      const resStartY = centerY - ((resultBatch.length - 1) * ROW_H) / 2;
+      const resultIds: string[] = [];
+      resultBatch.forEach((tr, idx) => {
+        pushNode(tr, col, resStartY + idx * ROW_H);
+        resultIds.push(tr.id);
+        prevLayerIds.forEach((pid) => {
+          pushEdge(pid, tr.id, isStreaming && tr.id === latestId);
+        });
+      });
+      prevLayerIds = resultIds;
+      col += 1;
+      continue;
     }
-  }
 
-  // AI thought / synthesis: col 4, centered
-  if (aiThoughtStep) {
-    addNode(aiThoughtStep, COL_IDX.ai_thought, centerY);
-    const incomingSteps = guardStep
-      ? [guardStep]
-      : toolResultSteps.length > 0
-        ? toolResultSteps
-        : [planStep ?? startStep].filter(Boolean);
-    incomingSteps.forEach(src => {
-      if (src) addEdge(src.id, aiThoughtStep.id);
+    // Single centered sequential node (start, context, agent, plan, guard, ai_thought, completed, error)
+    pushNode(step, col, centerY);
+    prevLayerIds.forEach((pid) => {
+      pushEdge(pid, step.id, isStreaming && (step.status === "running" || step.id === latestId));
     });
-  }
-
-  // Completed / Error: col 5, centered
-  if (completedStep) {
-    addNode(completedStep, COL_IDX[completedStep.type] ?? COL_IDX.completed, centerY);
-    const parent =
-      aiThoughtStep ??
-      guardStep ??
-      (toolResultSteps.length > 0 ? toolResultSteps[toolResultSteps.length - 1] : undefined) ??
-      planStep ??
-      startStep;
-    if (parent) addEdge(parent.id, completedStep.id);
+    prevLayerIds = [step.id];
+    col += 1;
+    i += 1;
   }
 
   return { nodes, edges };
@@ -327,13 +392,23 @@ function GraphCanvas({ steps, isStreaming, onNodeSelect }: CanvasProps) {
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const { fitView } = useReactFlow();
 
+  const prevNodeCountRef = useRef(0);
+
   useEffect(() => {
     const { nodes: n, edges: e } = buildLayout(steps, isStreaming);
     setNodes(n);
     setEdges(e);
-    // Smooth re-fit so newly appeared nodes are always visible
-    setTimeout(() => fitView({ padding: 0.18, duration: 350 }), 60);
-  }, [steps, isStreaming, setNodes, setEdges, fitView]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [steps, isStreaming]);
+
+  useEffect(() => {
+    if (nodes.length > 0 && nodes.length !== prevNodeCountRef.current) {
+      prevNodeCountRef.current = nodes.length;
+      const timer = setTimeout(() => fitView({ padding: 0.22, duration: 280 }), 40);
+      return () => clearTimeout(timer);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodes.length]);
 
   const onNodeClick = useCallback((_: React.MouseEvent, node: Node) => {
     onNodeSelect(node.data.step as ExecutionGraphNode);
@@ -353,7 +428,7 @@ function GraphCanvas({ steps, isStreaming, onNodeSelect }: CanvasProps) {
       onPaneClick={onPaneClick}
       nodeTypes={nodeTypes}
       fitView
-      fitViewOptions={{ padding: 0.18 }}
+      fitViewOptions={{ padding: 0.22 }}
       minZoom={0.2}
       maxZoom={2.5}
       proOptions={{ hideAttribution: true }}
@@ -369,7 +444,7 @@ function GraphCanvas({ steps, isStreaming, onNodeSelect }: CanvasProps) {
       <Controls showInteractive={false} />
       <Panel position="bottom-right">
         <span style={{
-          fontSize: 8.5, color: "#334155",
+          fontSize: 8.5, color: "#475569",
           fontFamily: "ui-monospace, monospace", userSelect: "none",
         }}>
           scroll to zoom · drag to pan · click node to inspect
@@ -398,6 +473,7 @@ function NodeInspector({
   const hasArgs   = step.args   && Object.keys(step.args).length > 0;
   const hasOutput = step.output !== undefined && step.output !== null;
   const hasDetail = !!step.detail && !hasArgs && !hasOutput;
+  const hasPlan   = step.plan && step.plan.length > 0;
   const hasAlerts = step.alerts && step.alerts.length > 0;
 
   return (
@@ -407,9 +483,8 @@ function NodeInspector({
       background: "#020617",
       fontFamily: "ui-monospace, 'JetBrains Mono', monospace",
       overflowY:  "auto",
-      maxHeight:  200,
+      maxHeight:  220,
     }}>
-      {/* Inspector header */}
       <div style={{
         display:        "flex",
         alignItems:     "center",
@@ -430,11 +505,16 @@ function NodeInspector({
             {step.title}
           </span>
           {step.toolName && (
-            <span style={{ color: pal.icon, fontSize: 9, opacity: 0.8 }}>
+            <span style={{ color: pal.icon, fontSize: 9, opacity: 0.85 }}>
               [{step.toolName}]
             </span>
           )}
           <span style={{ color: "#475569", fontSize: 8 }}>{step.timestamp}</span>
+          {step.durationMs !== undefined && (
+            <span style={{ color: "#64748b", fontSize: 8 }}>
+              ({formatDuration(step.durationMs)})
+            </span>
+          )}
         </div>
         <button
           onClick={onClose}
@@ -447,7 +527,6 @@ function NodeInspector({
         </button>
       </div>
 
-      {/* Content grid */}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
         {hasArgs && (
           <div>
@@ -497,6 +576,28 @@ function NodeInspector({
           </div>
         )}
 
+        {hasPlan && (
+          <div style={{ gridColumn: "1 / -1" }}>
+            <div style={{ color: "#a855f7", fontSize: 7.5, fontWeight: 700, textTransform: "uppercase", marginBottom: 4 }}>
+              Decomposed Sub-Tasks ({step.plan!.length})
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              {step.plan!.map((p) => (
+                <div key={p.id} style={{
+                  fontSize: 8, color: "#cbd5e1", background: "#0a0f1e",
+                  border: "1px solid #1e293b", borderRadius: 4, padding: "4px 8px",
+                  display: "flex", justifyContent: "space-between",
+                }}>
+                  <span>#{p.id} {p.tool}({JSON.stringify(p.args || {})})</span>
+                  <span style={{ color: p.status === "completed" ? "#22c55e" : "#f59e0b" }}>
+                    {p.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {hasAlerts && (
           <div style={{ gridColumn: "1 / -1" }}>
             <div style={{
@@ -533,19 +634,21 @@ export interface LiveExecutionGraphProps {
 
 export const LiveExecutionGraph: React.FC<LiveExecutionGraphProps> = ({
   steps,
+  plan,
   isStreaming,
 }) => {
-  const [selectedStep, setSelectedStep] = useState<ExecutionGraphNode | null>(null);
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
 
-  // Inject dark-theme CSS overrides once
   useEffect(() => { injectStyles(); }, []);
 
-  // Clear inspector when streaming resets
   useEffect(() => {
-    if (steps.length === 0) setSelectedStep(null);
+    if (steps.length === 0) setSelectedStepId(null);
   }, [steps.length]);
 
-  // ── Empty state ────────────────────────────────────────────────────────────
+  const selectedStep = selectedStepId
+    ? (steps.find((s) => s.id === selectedStepId) ?? null)
+    : null;
+
   if (steps.length === 0) {
     return (
       <div
@@ -569,7 +672,7 @@ export const LiveExecutionGraph: React.FC<LiveExecutionGraphProps> = ({
     );
   }
 
-  // ── Graph height shrinks when inspector is open ───────────────────────────
+  const completedTasks = plan ? plan.filter((p) => p.status === "completed").length : 0;
   const graphHeight = selectedStep ? 360 : 440;
 
   return (
@@ -583,37 +686,44 @@ export const LiveExecutionGraph: React.FC<LiveExecutionGraphProps> = ({
       <div style={{
         display:      "flex",
         alignItems:   "center",
-        gap:          10,
+        justifyContent: "space-between",
         padding:      "8px 14px",
         borderBottom: "1px solid #0f172a",
         fontFamily:   "ui-monospace, monospace",
       }}>
-        <Layers size={13} color="#6366f1" />
-        <span style={{
-          color: "#f1f5f9", fontSize: 10, fontWeight: 700,
-          textTransform: "uppercase", letterSpacing: "0.07em",
-        }}>
-          Live Execution Graph
-        </span>
-        <span style={{
-          fontSize: 9, color: "#64748b",
-          background: "#0f172a", border: "1px solid #1e293b",
-          borderRadius: 4, padding: "1px 7px",
-        }}>
-          {steps.length} nodes
-        </span>
-
-        {isStreaming && (
-          <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 9, color: "#10b981" }}>
-            <span style={{
-              width: 5, height: 5, borderRadius: "50%",
-              background: "#10b981", boxShadow: "0 0 6px #10b981",
-              display: "inline-block",
-              animation: "none",
-            }} />
-            LIVE
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <Layers size={13} color="#6366f1" />
+          <span style={{
+            color: "#f1f5f9", fontSize: 10, fontWeight: 700,
+            textTransform: "uppercase", letterSpacing: "0.07em",
+          }}>
+            Live Execution Graph
           </span>
-        )}
+          <span style={{
+            fontSize: 9, color: "#64748b",
+            background: "#0f172a", border: "1px solid #1e293b",
+            borderRadius: 4, padding: "1px 7px",
+          }}>
+            {steps.length} nodes
+          </span>
+
+          {plan && plan.length > 0 && (
+            <span style={{
+              fontSize: 9, color: "#d8b4fe",
+              background: "#1e1b4b", border: "1px solid #4c1d95",
+              borderRadius: 4, padding: "1px 7px",
+            }}>
+              {completedTasks}/{plan.length} tasks
+            </span>
+          )}
+
+          {isStreaming && (
+            <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 9, color: "#10b981" }}>
+              <Loader2 size={10} className="animate-spin" />
+              LIVE
+            </span>
+          )}
+        </div>
       </div>
 
       {/* React Flow canvas */}
@@ -622,7 +732,7 @@ export const LiveExecutionGraph: React.FC<LiveExecutionGraphProps> = ({
           <GraphCanvas
             steps={steps}
             isStreaming={isStreaming}
-            onNodeSelect={setSelectedStep}
+            onNodeSelect={(step) => setSelectedStepId(step ? step.id : null)}
           />
         </ReactFlowProvider>
       </div>
@@ -631,7 +741,7 @@ export const LiveExecutionGraph: React.FC<LiveExecutionGraphProps> = ({
       {selectedStep && (
         <NodeInspector
           step={selectedStep}
-          onClose={() => setSelectedStep(null)}
+          onClose={() => setSelectedStepId(null)}
         />
       )}
     </div>
