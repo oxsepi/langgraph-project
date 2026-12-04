@@ -46,10 +46,31 @@ class MetricEvaluationResult:
 class RuleEvaluator:
     """Evaluates declarative safety and business rules on numeric and categorical telemetry."""
 
+    @staticmethod
+    def _coerce_numeric_if_needed(value: Any, threshold: Any) -> Any:
+        """Convert numeric strings (e.g. '46696.89') to float when compared against numeric thresholds."""
+        if not isinstance(value, str):
+            return value
+        is_numeric_threshold = (
+            (isinstance(threshold, (int, float)) and not isinstance(threshold, bool))
+            or (
+                isinstance(threshold, (list, tuple))
+                and len(threshold) == 2
+                and all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in threshold)
+            )
+        )
+        if not is_numeric_threshold:
+            return value
+        try:
+            return float(value.strip())
+        except ValueError:
+            return value
+
     @classmethod
     def evaluate_condition(cls, value: Any, operator: str, threshold: Any) -> bool:
         """Evaluate if value triggers the condition operator against threshold."""
         op = operator.strip().lower()
+        value = cls._coerce_numeric_if_needed(value, threshold)
 
         try:
             if op in (">", "gt"):
