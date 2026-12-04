@@ -29,6 +29,7 @@ from langgraph_project.graph.builder import build_agent_graph
 from langgraph_project.graph.llm import get_local_chat_model
 from langgraph_project.database.models.metric_definition import MetricDefinition
 from langgraph_project.database.models.workspace import Workspace
+from langgraph_project.database.repositories.field_mapping_repository import FieldMappingRepository
 from langgraph_project.processing.rule_engine import RuleDefinition, RuleEvaluator
 from sqlalchemy import select
 
@@ -286,11 +287,19 @@ def execute_agent_query(
         if older_summary:
             effective_system_prompt += f"\n\nContext summary of earlier messages in this conversation:\n{older_summary}"
 
+        try:
+            mappings_by_operation = FieldMappingRepository(session).list_active_by_workspace_grouped(
+                request.workspace_id
+            )
+        except Exception:
+            mappings_by_operation = {}
+
         graph = build_agent_graph(
             model=chat_model,
             tools=tools,
             system_prompt=effective_system_prompt,
             rules_by_metric=safety_rules,
+            mappings_by_operation=mappings_by_operation,
         )
 
         initial_state = {
@@ -685,11 +694,19 @@ def stream_agent_query(
     if older_summary:
         effective_system_prompt += f"\n\nContext summary of earlier messages in this conversation:\n{older_summary}"
 
+    try:
+        mappings_by_operation = FieldMappingRepository(session).list_active_by_workspace_grouped(
+            request.workspace_id
+        )
+    except Exception:
+        mappings_by_operation = {}
+
     graph = build_agent_graph(
         model=chat_model,
         tools=tools,
         system_prompt=effective_system_prompt,
         rules_by_metric=safety_rules,
+        mappings_by_operation=mappings_by_operation,
     )
 
     initial_state = {

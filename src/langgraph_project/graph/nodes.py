@@ -9,8 +9,11 @@ from langchain_core.tools import BaseTool
 from langgraph.config import get_stream_writer
 from langgraph.prebuilt import ToolNode
 
+from langgraph_project.database.models.api_field_mapping import APIFieldMapping
+from langgraph_project.database.models.metric_definition import MetricDefinition
 from langgraph_project.graph.state import AgentState
-from langgraph_project.processing.rule_engine import RuleDefinition, RuleEvaluator
+from langgraph_project.processing.guard_pipeline import DataGuardPipeline
+from langgraph_project.processing.rule_engine import RuleDefinition
 
 
 def _emit_stream_event(payload: dict[str, Any]) -> None:
@@ -174,20 +177,23 @@ def create_synthesizer_node(
 
 def create_data_guard_node(
     rules_by_metric: dict[str, Sequence[RuleDefinition]] | None = None,
+    mappings_by_operation: dict[str, Sequence[tuple[APIFieldMapping, MetricDefinition]]] | None = None,
 ) -> Callable[[AgentState], dict[str, Any]]:
-    """Node that intercepts ToolMessages, evaluates declarative rules, and enriches payloads with safety alerts."""
+    """Node that intercepts ToolMessages, runs field mapping + unit conversion + rules, and enriches payloads."""
     rules = rules_by_metric or {}
+    mappings = mappings_by_operation or {}
 
     def data_guard_node(state: AgentState) -> dict[str, Any]:
+        total_configured = len(rules) + sum(len(v) for v in mappings.values())
         _emit_stream_event({
             "event": "node_started",
             "node": "process_and_guard",
             "stage": "guard",
             "title": "Safety & Data Guard",
-            "detail": f"Evaluating outputs against {len(rules)} metric rule group(s)...",
+            "detail": f"Evaluating outputs against {total_configured} rule/mapping group(s)...",
         })
         messages = state.get("messages", [])
-        if not messages or not rules:
+        if not messages or (not rules and not mappings):
             return {"messages": []}
 
         enriched_tool_messages = []
@@ -209,33 +215,20 @@ def create_data_guard_node(
                 payload = dict(raw_content)
 
             if isinstance(payload, dict):
-                alerts = []
-                data_layer = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-                for metric_key, metric_rules in rules.items():
-                    val = None
-                    if metric_key in payload:
-                        val = payload[metric_key]
-                    elif metric_key in data_layer:
-                        val = data_layer[metric_key]
+                guard_out = DataGuardPipeline.evaluate_payload(
+                    payload,
+                    tool_name=getattr(msg, "name", None),
+                    rules_by_metric=rules,
+                    mappings_by_operation=mappings,
+                )
 
-                    if val is not None:
-                        eval_res = RuleEvaluator.evaluate(metric_key, val, metric_rules)
-                        for alert in eval_res.alerts:
-                            alerts.append({
-                                "rule_id": alert.rule_id,
-                                "metric": alert.metric_key,
-                                "observed_value": alert.observed_value,
-                                "threshold": alert.threshold,
-                                "severity": alert.severity,
-                                "message": alert.message,
-                            })
-
-                if alerts:
-                    all_triggered_alerts.extend(alerts)
+                if guard_out.alerts:
+                    all_triggered_alerts.extend(guard_out.alerts)
                     safety_info = {
                         "has_violation": True,
-                        "alerts": alerts,
-                        "summary": f"SAFETY ALERT: {len(alerts)} threshold violation(s) detected.",
+                        "alerts": guard_out.alerts,
+                        "mapped_metrics": guard_out.mapped_metrics,
+                        "summary": f"SAFETY ALERT: {len(guard_out.alerts)} threshold violation(s) detected.",
                     }
                     payload["safety_guard"] = safety_info
                     if isinstance(payload.get("data"), dict):

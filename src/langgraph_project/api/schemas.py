@@ -248,3 +248,57 @@ class OpenAPIPreviewResponse(BaseModel):
     endpoints: list[OpenAPIPreviewEndpoint] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
+
+class EndpointRuleCreateRequest(BaseModel):
+    """Request payload for creating a dynamic JSON-path deterministic rule on an endpoint."""
+    source_path: str = Field(..., min_length=1, max_length=500)
+    operator: str = Field(..., description="Rule operator: >, <, >=, <=, ==, !=, between, outside")
+    threshold: Any = Field(..., description="Threshold scalar or [min, max] list")
+    severity: str = Field(default="WARNING", description="INFO, WARNING, or CRITICAL")
+    message: str = Field(..., min_length=1)
+    name: str | None = Field(default=None, max_length=150)
+    metric_key: str | None = Field(default=None, max_length=100)
+    unit: str | None = Field(default=None, max_length=50)
+    source_unit: str | None = Field(default=None, max_length=50)
+
+
+class EndpointRuleItemResponse(BaseModel):
+    """Dynamic endpoint rule bound via APIFieldMapping and MetricDefinition."""
+    mapping_id: uuid.UUID
+    endpoint_id: uuid.UUID
+    endpoint_version_id: uuid.UUID
+    metric_definition_id: uuid.UUID
+    metric_key: str
+    name: str
+    source_path: str
+    operator: str
+    threshold: Any
+    severity: str
+    message: str
+    unit: str | None = None
+    source_unit: str | None = None
+    is_active: bool = True
+
+
+class EndpointRuleTestRequest(BaseModel):
+    """Dry-run request to test a JSON path, unit conversion, and rule against a sample payload."""
+    sample_payload: Any
+    source_path: str = Field(..., min_length=1, max_length=500)
+    operator: str = Field(default=">")
+    threshold: Any
+    severity: str = Field(default="WARNING")
+    message: str = Field(default="Rule condition triggered.")
+    unit: str | None = None
+    source_unit: str | None = None
+
+
+class EndpointRuleTestResponse(BaseModel):
+    """Result of dry-run endpoint rule evaluation."""
+    extracted_raw_value: Any = None
+    evaluated_value: Any = None
+    unit: str | None = None
+    triggered: bool = False
+    severity: str = "WARNING"
+    message: str | None = None
+    error: str | None = None
+
