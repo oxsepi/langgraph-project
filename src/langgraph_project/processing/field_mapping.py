@@ -7,6 +7,7 @@ import uuid
 
 from langgraph_project.database.models.api_field_mapping import APIFieldMapping
 from langgraph_project.database.models.metric_definition import MetricDefinition
+from langgraph_project.processing.unit_converter import UnitConversionError, UnitConverter
 
 
 class FieldMappingError(Exception):
@@ -134,6 +135,34 @@ class FieldMappingService:
 
             # Apply value transformation if configured
             final_value = apply_transformation(extracted, mapping.transform_config)
+
+            # Apply deterministic unit conversion when source_unit and target metric unit are configured
+            source_unit = (
+                mapping.transform_config.get("source_unit")
+                if isinstance(mapping.transform_config, dict)
+                else None
+            )
+            if (
+                source_unit
+                and metric.unit
+                and isinstance(final_value, (int, float))
+                and not isinstance(final_value, bool)
+            ):
+                round_digits = (
+                    mapping.transform_config.get("round")
+                    if isinstance(mapping.transform_config, dict)
+                    and isinstance(mapping.transform_config.get("round"), int)
+                    else None
+                )
+                try:
+                    final_value = UnitConverter.convert(
+                        final_value,
+                        str(source_unit),
+                        str(metric.unit),
+                        round_digits=round_digits,
+                    )
+                except UnitConversionError as exc:
+                    raise FieldMappingError(str(exc)) from exc
 
             results.append(
                 MappedMetricValue(
