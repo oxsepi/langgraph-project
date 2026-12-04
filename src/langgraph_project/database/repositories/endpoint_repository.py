@@ -126,3 +126,22 @@ class EndpointRepository(BaseRepository[APIEndpoint]):
             .order_by(APIEndpoint.name, APIEndpoint.id)
         )
         return list(self.session.scalars(statement).all())
+
+    def list_all_by_workspace(
+        self,
+        workspace_id: uuid.UUID,
+    ) -> list[APIEndpoint]:
+        """Return all endpoints (both enabled and disabled) from active sources in the workspace."""
+        statement = (
+            select(APIEndpoint)
+            .join(
+                APISource,
+                APIEndpoint.api_source_id == APISource.id,
+            )
+            .where(
+                APISource.workspace_id == workspace_id,
+                APISource.status == "active",
+            )
+            .order_by(APIEndpoint.name, APIEndpoint.id)
+        )
+        return list(self.session.scalars(statement).all())

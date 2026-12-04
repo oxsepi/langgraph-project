@@ -1,0 +1,173 @@
+import {
+  HealthStatus,
+  WorkspaceItem,
+  UpdateWorkspacePayload,
+  EndpointItem,
+  CreateEndpointPayload,
+  UpdateEndpointPayload,
+  APISourceItem,
+  CreateAPISourcePayload,
+  RuleInputPayload,
+} from "../types/workspace";
+import { SafetyRule, AuditEventItem, AgentRunItem } from "../types/rules";
+import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
+
+const BASE_URL = "/api";
+
+export class APIClientError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+    this.name = "APIClientError";
+  }
+}
+
+async function handleResponse<T>(response: Response): Promise<T> {
+  if (!response.ok) {
+    let errorDetail = response.statusText;
+    try {
+      const errJson = await response.json();
+      errorDetail = errJson.detail || errJson.message || errorDetail;
+    } catch {
+      // Non-JSON error body
+    }
+    throw new APIClientError(response.status, errorDetail);
+  }
+  return response.json();
+}
+
+export async function fetchHealth(): Promise<HealthStatus> {
+  const res = await fetch(`${BASE_URL}/health`);
+  return handleResponse<HealthStatus>(res);
+}
+
+export async function fetchWorkspaces(): Promise<WorkspaceItem[]> {
+  const res = await fetch(`${BASE_URL}/workspaces`);
+  return handleResponse<WorkspaceItem[]>(res);
+}
+
+export async function fetchWorkspaceEndpoints(workspaceId: string): Promise<EndpointItem[]> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/endpoints`);
+  return handleResponse<EndpointItem[]>(res);
+}
+
+export async function fetchSafetyRules(): Promise<SafetyRule[]> {
+  const res = await fetch(`${BASE_URL}/rules`);
+  return handleResponse<SafetyRule[]>(res);
+}
+
+export async function queryAgent(request: AgentQueryRequest): Promise<AgentQueryResponse> {
+  const res = await fetch(`${BASE_URL}/agent/query`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  return handleResponse<AgentQueryResponse>(res);
+}
+
+export async function createWorkspaceEndpoint(
+  workspaceId: string,
+  payload: CreateEndpointPayload
+): Promise<EndpointItem> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/endpoints`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<EndpointItem>(res);
+}
+
+export async function fetchAuditEvents(severity?: string): Promise<AuditEventItem[]> {
+  const url = severity
+    ? `${BASE_URL}/audit-events?severity=${encodeURIComponent(severity)}`
+    : `${BASE_URL}/audit-events`;
+  const res = await fetch(url);
+  return handleResponse<AuditEventItem[]>(res);
+}
+
+export async function fetchAgentRuns(): Promise<AgentRunItem[]> {
+  const res = await fetch(`${BASE_URL}/agent-runs`);
+  return handleResponse<AgentRunItem[]>(res);
+}
+
+export async function fetchWorkspaceSources(workspaceId: string): Promise<APISourceItem[]> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/sources`);
+  return handleResponse<APISourceItem[]>(res);
+}
+
+export async function createWorkspaceSource(
+  workspaceId: string,
+  payload: CreateAPISourcePayload
+): Promise<APISourceItem> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/sources`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<APISourceItem>(res);
+}
+
+export async function createWorkspaceRule(
+  workspaceId: string,
+  payload: RuleInputPayload
+): Promise<SafetyRule> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/rules`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<SafetyRule>(res);
+}
+
+export async function createSourceEndpoint(
+  sourceId: string,
+  payload: CreateEndpointPayload
+): Promise<EndpointItem> {
+  const res = await fetch(`${BASE_URL}/sources/${sourceId}/endpoints`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<EndpointItem>(res);
+}
+
+export async function deleteAPISource(sourceId: string): Promise<{ status: string; source_id: string; name: string }> {
+  const res = await fetch(`${BASE_URL}/sources/${sourceId}`, {
+    method: "DELETE",
+  });
+  return handleResponse<{ status: string; source_id: string; name: string }>(res);
+}
+
+export async function deleteEndpoint(endpointId: string): Promise<{ status: string; endpoint_id: string; name: string }> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}`, {
+    method: "DELETE",
+  });
+  return handleResponse<{ status: string; endpoint_id: string; name: string }>(res);
+}
+
+export async function updateEndpoint(
+  endpointId: string,
+  payload: UpdateEndpointPayload
+): Promise<EndpointItem> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<EndpointItem>(res);
+}
+
+export async function updateWorkspace(
+  workspaceId: string,
+  payload: UpdateWorkspacePayload
+): Promise<WorkspaceItem> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<WorkspaceItem>(res);
+}
+
+
+
+

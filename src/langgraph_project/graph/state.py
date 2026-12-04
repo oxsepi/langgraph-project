@@ -21,3 +21,6 @@ class AgentState(TypedDict, total=False):
     workspace_id: uuid.UUID
     alerts: Annotated[list[dict[str, Any]], add_alerts]
     has_critical_violation: bool
+    plan: list[dict[str, Any]]
+    task_results: list[dict[str, Any]]
+    current_task: str | None

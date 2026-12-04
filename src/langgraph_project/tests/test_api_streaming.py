@@ -167,10 +167,23 @@ def test_generate_agent_events_stream():
     event_types = [p["event"] for p in event_payloads]
 
     assert "start" in event_types
+    assert "context_loaded" in event_types
+    assert "node_started" in event_types
     assert "tool_call" in event_types
+    assert "tool_executing" in event_types
     assert "tool_result" in event_types
+    assert "guard_checked" in event_types
     assert "ai_message" in event_types
     assert "completed" in event_types
+
+    # Verify live lifecycle order: node_started for agent comes before tool_call,
+    # and guard_checked comes after tool_result
+    assert event_types.index("start") < event_types.index("context_loaded")
+    assert event_types.index("context_loaded") < event_types.index("node_started")
+    assert event_types.index("node_started") < event_types.index("tool_call")
+    assert event_types.index("tool_call") < event_types.index("tool_executing")
+    assert event_types.index("tool_executing") < event_types.index("tool_result")
+    assert event_types.index("tool_result") < event_types.index("guard_checked")
 
     # Last line is standard SSE termination signal
     assert events[-1] == "data: [DONE]\n\n"
@@ -198,5 +211,7 @@ def test_stream_agent_query_endpoint():
         )
 
     assert response.media_type == "text/event-stream"
+    assert response.headers.get("X-Accel-Buffering") == "no"
+    assert "no-cache" in (response.headers.get("Cache-Control") or "")
     assert response.body_iterator is not None
     assert response.status_code == 200

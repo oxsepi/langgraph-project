@@ -46,6 +46,11 @@ class Workspace(Base):
         nullable=True,
     )
 
+    system_prompt: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
     status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,

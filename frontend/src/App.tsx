@@ -1,0 +1,1024 @@
+import { useState, useEffect, useCallback, useRef } from "react";
+import { flushSync } from "react-dom";
+import { Header } from "./components/layout/Header";
+import { Navbar, TabType } from "./components/layout/Navbar";
+import { PromptConsole } from "./components/operation/PromptConsole";
+import { SafetyAlertBanner } from "./components/operation/SafetyAlertBanner";
+import {
+  ExecutionGraphNode,
+} from "./components/operation/InteractiveExecutionGraph";
+import { LiveExecutionGraph } from "./components/operation/LiveExecutionGraph";
+import { FinalResponseCard } from "./components/operation/FinalResponseCard";
+import { AgentPersonaCard } from "./components/operation/AgentPersonaCard";
+import { AddEndpointModal } from "./components/registry/AddEndpointModal";
+import { EditEndpointModal } from "./components/registry/EditEndpointModal";
+import { APISourceCard } from "./components/registry/APISourceCard";
+import { RegisterSourceModal } from "./components/registry/RegisterSourceModal";
+import { AuditTable } from "./components/audit/AuditTable";
+import {
+  HealthStatus,
+  WorkspaceItem,
+  EndpointItem,
+  CreateEndpointPayload,
+  UpdateEndpointPayload,
+  APISourceItem,
+  CreateAPISourcePayload,
+} from "./types/workspace";
+import { SafetyRule, SafetyAlert, AuditEventItem, AgentRunItem } from "./types/rules";
+import { AgentStreamEvent, PlanItem } from "./types/agent";
+import {
+  fetchHealth,
+  fetchWorkspaces,
+  fetchWorkspaceEndpoints,
+  fetchWorkspaceSources,
+  fetchSafetyRules,
+  createWorkspaceEndpoint,
+  createSourceEndpoint,
+  createWorkspaceSource,
+  deleteAPISource,
+  deleteEndpoint,
+  updateEndpoint,
+  updateWorkspace,
+  fetchAuditEvents,
+  fetchAgentRuns,
+} from "./api/client";
+import { streamAgentQuery } from "./api/stream";
+import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key } from "lucide-react";
+
+export default function App(): JSX.Element {
+  const [activeTab, setActiveTab] = useState<TabType>("operation");
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [isRefreshingHealth, setIsRefreshingHealth] = useState(false);
+  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>("");
+  const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
+  const [apiSources, setApiSources] = useState<APISourceItem[]>([]);
+  const [safetyRules, setSafetyRules] = useState<SafetyRule[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
+  const [agentRuns, setAgentRuns] = useState<AgentRunItem[]>([]);
+  const [isRefreshingAudit, setIsRefreshingAudit] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [targetAddEndpointSource, setTargetAddEndpointSource] = useState<APISourceItem | null>(null);
+  const [isRegisterSourceModalOpen, setIsRegisterSourceModalOpen] = useState(false);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editingEndpoint, setEditingEndpoint] = useState<EndpointItem | null>(null);
+
+  // Load API Sources
+  const loadSourcesData = useCallback(async (wsId: string) => {
+    if (!wsId) return;
+    try {
+      const data = await fetchWorkspaceSources(wsId);
+      setApiSources(data);
+    } catch (err) {
+      console.error("Sources fetch failed:", err);
+      setApiSources([]);
+    }
+  }, []);
+
+  // Load audit trail events and runs
+  const loadAuditData = useCallback(async () => {
+    setIsRefreshingAudit(true);
+    try {
+      const [eventsData, runsData] = await Promise.all([
+        fetchAuditEvents().catch(() => []),
+        fetchAgentRuns().catch(() => []),
+      ]);
+      setAuditEvents(eventsData);
+      setAgentRuns(runsData);
+    } catch (err) {
+      console.error("Audit data fetch failed:", err);
+    } finally {
+      setIsRefreshingAudit(false);
+    }
+  }, []);
+
+  // Operational State for Mission Deck
+  const [prompt, setPrompt] = useState(
+    "Find coordinates of Ilam and fetch its live weather."
+  );
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [executionSteps, setExecutionSteps] = useState<ExecutionGraphNode[]>([]);
+  const [missionPlan, setMissionPlan] = useState<PlanItem[]>([]);
+  const [finalResponse, setFinalResponse] = useState<string>("");
+  const [alerts, setAlerts] = useState<SafetyAlert[]>([]);
+  const [hasCriticalViolation, setHasCriticalViolation] = useState(false);
+  const [sessionId, setSessionId] = useState<string>(() => {
+    const saved = localStorage.getItem("active_agent_session_id");
+    if (saved) return saved;
+    const fresh = crypto.randomUUID();
+    localStorage.setItem("active_agent_session_id", fresh);
+    return fresh;
+  });
+
+  const handleResetSession = useCallback(() => {
+    const fresh = crypto.randomUUID();
+    localStorage.setItem("active_agent_session_id", fresh);
+    setSessionId(fresh);
+    setExecutionSteps([]);
+    setMissionPlan([]);
+    setFinalResponse("");
+    setAlerts([]);
+    setHasCriticalViolation(false);
+  }, []);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Fetch telemetry and health
+  const refreshHealth = useCallback(async () => {
+    setIsRefreshingHealth(true);
+    try {
+      const data = await fetchHealth();
+      setHealth(data);
+    } catch (err) {
+      console.error("Health fetch error:", err);
+    } finally {
+      setIsRefreshingHealth(false);
+    }
+  }, []);
+
+  // Initial load
+  useEffect(() => {
+    let isMounted = true;
+
+    async function initializePlatform() {
+      setIsLoading(true);
+      try {
+        const [healthData, workspacesData, rulesData] = await Promise.all([
+          fetchHealth().catch(() => null),
+          fetchWorkspaces().catch(() => []),
+          fetchSafetyRules().catch(() => []),
+        ]);
+
+        if (!isMounted) return;
+
+        if (healthData) setHealth(healthData);
+        if (workspacesData && workspacesData.length > 0) {
+          setWorkspaces(workspacesData);
+          setSelectedWorkspaceId(workspacesData[0].id);
+        }
+        if (rulesData) setSafetyRules(rulesData);
+        loadAuditData();
+      } catch (error) {
+        console.error("Platform initialization failed:", error);
+      } finally {
+        if (isMounted) setIsLoading(false);
+      }
+    }
+
+    initializePlatform();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [loadAuditData]);
+
+  // Fetch audit data on tab switch
+  useEffect(() => {
+    if (activeTab === "audit") {
+      loadAuditData();
+    }
+  }, [activeTab, loadAuditData]);
+
+
+  // Fetch endpoints and API sources whenever workspace changes
+  useEffect(() => {
+    if (!selectedWorkspaceId) {
+      setEndpoints([]);
+      setApiSources([]);
+      return;
+    }
+
+    let isMounted = true;
+    fetchWorkspaceEndpoints(selectedWorkspaceId)
+      .then((data) => {
+        if (isMounted) setEndpoints(data);
+      })
+      .catch((err) => {
+        console.error("Endpoints fetch failed:", err);
+        if (isMounted) setEndpoints([]);
+      });
+
+    loadSourcesData(selectedWorkspaceId);
+
+    return () => {
+      isMounted = false;
+    };
+  }, [selectedWorkspaceId, loadSourcesData]);
+
+  // Handle register source and endpoints
+  const handleCreateSource = async (payload: CreateAPISourcePayload) => {
+    if (!selectedWorkspaceId) return;
+    await createWorkspaceSource(selectedWorkspaceId, payload);
+    await Promise.all([
+      loadSourcesData(selectedWorkspaceId),
+      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+      fetchSafetyRules().then(setSafetyRules),
+      loadAuditData(),
+    ]);
+  };
+
+  // Execute Agent Query via Server-Sent Events (SSE)
+  const handleExecuteQuery = async () => {
+    if (!prompt.trim() || !selectedWorkspaceId || isStreaming) return;
+
+    // Reset previous execution state
+    setExecutionSteps([]);
+    setMissionPlan([]);
+    setFinalResponse("");
+    setAlerts([]);
+    setHasCriticalViolation(false);
+    setIsStreaming(true);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    let stepCounter = 1;
+
+    try {
+      await streamAgentQuery(
+        { prompt, workspace_id: selectedWorkspaceId, session_id: sessionId },
+        {
+          onEvent: (event: AgentStreamEvent) => {
+            const now = new Date().toLocaleTimeString();
+            const nowMs = performance.now();
+
+            // flushSync forces each SSE event to trigger an immediate synchronous
+            // re-render so every LangGraph stage updates live as it executes.
+            flushSync(() => {
+              if (event.event === "start") {
+                setExecutionSteps((prev) => [
+                  ...prev,
+                  {
+                    id: `step-${Date.now()}-${stepCounter}`,
+                    index: stepCounter++,
+                    type: "start",
+                    status: "completed",
+                    title: "Directive Input",
+                    subtitle: event.prompt.length > 36 ? `${event.prompt.slice(0, 36)}...` : event.prompt,
+                    detail: `Prompt dispatched: "${event.prompt}"`,
+                    timestamp: now,
+                    startedAtMs: nowMs,
+                  },
+                ]);
+              } else if (event.event === "context_loaded") {
+                const summaryParts = [
+                  `${event.tools_count} tools`,
+                  `${event.memory_turns} mem turns`,
+                  `${event.rules_count} rules`,
+                ];
+                setExecutionSteps((prev) => [
+                  ...prev,
+                  {
+                    id: `step-${Date.now()}-${stepCounter}`,
+                    index: stepCounter++,
+                    type: "context",
+                    status: "completed",
+                    title: "Context & Memory",
+                    subtitle: summaryParts.join(" · "),
+                    detail: JSON.stringify(
+                      {
+                        tools_count: event.tools_count,
+                        tool_names: event.tool_names,
+                        memory_turns: event.memory_turns,
+                        has_summary: event.has_summary,
+                        rules_count: event.rules_count,
+                      },
+                      null,
+                      2
+                    ),
+                    timestamp: now,
+                    startedAtMs: nowMs,
+                  },
+                ]);
+              } else if (event.event === "node_started") {
+                if (event.node === "agent") {
+                  setExecutionSteps((prev) => [
+                    ...prev,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "agent",
+                      status: "running",
+                      title: event.title || "Agent Reasoning",
+                      subtitle: event.stage === "synthesis" ? "Synthesizing..." : "Planning...",
+                      detail: event.detail,
+                      round: event.round,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ]);
+                } else if (event.node === "process_and_guard") {
+                  setExecutionSteps((prev) => [
+                    ...prev,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "guard",
+                      status: "running",
+                      title: event.title || "Safety & Data Guard",
+                      subtitle: "Validating thresholds...",
+                      detail: event.detail,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ]);
+                }
+              } else if (event.event === "plan_created") {
+                setMissionPlan(event.plan);
+                setExecutionSteps((prev) => {
+                  const updated = prev.map((s) =>
+                    s.type === "agent" && s.status === "running"
+                      ? {
+                          ...s,
+                          status: "completed" as const,
+                          subtitle: `Dispatched ${event.plan.length} task(s)`,
+                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                        }
+                      : s
+                  );
+                  return [
+                    ...updated,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "plan",
+                      status: "completed",
+                      title: "Mission Plan",
+                      subtitle: `${event.plan.length} sub-task(s)`,
+                      detail: `${event.plan.length} sub-tasks scheduled for execution.`,
+                      plan: event.plan,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ];
+                });
+              } else if (event.event === "tool_call") {
+                setMissionPlan((prev) =>
+                  prev.map((p) =>
+                    p.tool === event.tool ? { ...p, status: "executing" as const } : p
+                  )
+                );
+                setExecutionSteps((prev) => {
+                  const updated = prev.map((s) =>
+                    s.type === "agent" && s.status === "running"
+                      ? {
+                          ...s,
+                          status: "completed" as const,
+                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                        }
+                      : s
+                  );
+                  return [
+                    ...updated,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "tool_call",
+                      status: "running",
+                      title: `Tool: ${event.tool}`,
+                      toolName: event.tool,
+                      args: event.args,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ];
+                });
+              } else if (event.event === "tool_executing") {
+                setExecutionSteps((prev) => {
+                  let matched = false;
+                  return prev.map((s) => {
+                    if (!matched && s.type === "tool_call" && s.toolName === event.tool && s.status === "running") {
+                      matched = true;
+                      return {
+                        ...s,
+                        subtitle: "Calling upstream API...",
+                        startedAtMs: nowMs,
+                      };
+                    }
+                    return s;
+                  });
+                });
+              } else if (event.event === "tool_result") {
+                if (event.alerts && event.alerts.length > 0) {
+                  setAlerts((prev) => [...prev, ...event.alerts]);
+                }
+                if (event.has_critical_violation) {
+                  setHasCriticalViolation(true);
+                }
+                setMissionPlan((prev) =>
+                  prev.map((p) =>
+                    p.tool === event.tool_name ? { ...p, status: "completed" as const } : p
+                  )
+                );
+                setExecutionSteps((prev) => {
+                  let callMatched = false;
+                  const withCompletedCall = prev.map((s) => {
+                    if (!callMatched && s.type === "tool_call" && s.toolName === event.tool_name && s.status === "running") {
+                      callMatched = true;
+                      return {
+                        ...s,
+                        status: "completed" as const,
+                        subtitle: "Dispatched",
+                        durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                      };
+                    }
+                    return s;
+                  });
+
+                  const newResultNode: ExecutionGraphNode = {
+                    id: `step-${Date.now()}-${stepCounter}`,
+                    index: stepCounter++,
+                    type: "tool_result",
+                    status: event.has_critical_violation ? "error" : "completed",
+                    title: `Result: ${event.tool_name || "Tool"}`,
+                    toolName: event.tool_name || undefined,
+                    output: event.tool_output,
+                    alerts: event.alerts,
+                    hasCriticalViolation: event.has_critical_violation,
+                    timestamp: now,
+                    startedAtMs: nowMs,
+                  };
+
+                  // Place tool_result before any trailing running guard node so the graph order stays Tools -> Results -> Guard
+                  const lastIdx = withCompletedCall.length - 1;
+                  if (lastIdx >= 0 && withCompletedCall[lastIdx].type === "guard" && withCompletedCall[lastIdx].status === "running") {
+                    return [
+                      ...withCompletedCall.slice(0, lastIdx),
+                      newResultNode,
+                      withCompletedCall[lastIdx],
+                    ];
+                  }
+                  return [...withCompletedCall, newResultNode];
+                });
+              } else if (event.event === "guard_checked") {
+                setExecutionSteps((prev) => {
+                  const hasRunningGuard = prev.some((s) => s.type === "guard" && s.status === "running");
+                  const alertCount = event.alerts?.length ?? 0;
+                  const guardStatus = event.has_critical_violation ? ("error" as const) : ("completed" as const);
+                  const guardSubtitle =
+                    alertCount > 0
+                      ? `${alertCount} violation(s) detected`
+                      : `Passed (${event.rules_evaluated} rules)`;
+                  const guardDetail =
+                    alertCount > 0
+                      ? `${alertCount} threshold violation(s) flagged during inspection.`
+                      : `Evaluated ${event.rules_evaluated} safety rule(s) with zero violations.`;
+
+                  if (hasRunningGuard) {
+                    let updatedOne = false;
+                    return prev.map((s) => {
+                      if (!updatedOne && s.type === "guard" && s.status === "running") {
+                        updatedOne = true;
+                        return {
+                          ...s,
+                          status: guardStatus,
+                          subtitle: guardSubtitle,
+                          detail: guardDetail,
+                          alerts: event.alerts,
+                          hasCriticalViolation: event.has_critical_violation,
+                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                        };
+                      }
+                      return s;
+                    });
+                  }
+                  return [
+                    ...prev,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "guard",
+                      status: guardStatus,
+                      title: "Safety & Data Guard",
+                      subtitle: guardSubtitle,
+                      detail: guardDetail,
+                      alerts: event.alerts,
+                      hasCriticalViolation: event.has_critical_violation,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ];
+                });
+              } else if (event.event === "ai_message") {
+                setFinalResponse(event.content);
+                setExecutionSteps((prev) => {
+                  const hasRunningAgent = prev.some((s) => s.type === "agent" && s.status === "running");
+                  if (hasRunningAgent) {
+                    let updatedOne = false;
+                    return prev.map((s) => {
+                      if (!updatedOne && s.type === "agent" && s.status === "running") {
+                        updatedOne = true;
+                        return {
+                          ...s,
+                          type: "ai_thought" as const,
+                          status: "completed" as const,
+                          title: "Model Synthesis / Reasoning",
+                          subtitle: "Response generated",
+                          detail: event.content,
+                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                        };
+                      }
+                      return s;
+                    });
+                  }
+                  return [
+                    ...prev,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "ai_thought",
+                      status: "completed",
+                      title: "Model Synthesis / Reasoning",
+                      subtitle: "Response generated",
+                      detail: event.content,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ];
+                });
+              } else if (event.event === "completed") {
+                setMissionPlan((prev) => prev.map((p) => ({ ...p, status: "completed" as const })));
+                setExecutionSteps((prev) => [
+                  ...prev.map((s) =>
+                    s.status === "running"
+                      ? {
+                          ...s,
+                          status: "completed" as const,
+                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                        }
+                      : s
+                  ),
+                  {
+                    id: `step-${Date.now()}-${stepCounter}`,
+                    index: stepCounter++,
+                    type: "completed",
+                    status: "completed",
+                    title: "Execution Completed",
+                    subtitle: "Audit saved",
+                    detail: "All graph cycles and tools resolved successfully.",
+                    timestamp: now,
+                    startedAtMs: nowMs,
+                  },
+                ]);
+              } else if (event.event === "error") {
+                setExecutionSteps((prev) => [
+                  ...prev.map((s) =>
+                    s.status === "running" ? { ...s, status: "error" as const } : s
+                  ),
+                  {
+                    id: `step-${Date.now()}-${stepCounter}`,
+                    index: stepCounter++,
+                    type: "error",
+                    status: "error",
+                    title: "Execution Error",
+                    detail: event.message,
+                    timestamp: now,
+                    startedAtMs: nowMs,
+                  },
+                ]);
+              }
+            }); // end flushSync
+          },
+          onError: (err) => {
+            console.error("Stream execution error:", err);
+            setExecutionSteps((prev) => [
+              ...prev,
+              {
+                id: `step-${Date.now()}-${stepCounter}`,
+                index: stepCounter++,
+                type: "error",
+                title: "Transport / Network Error",
+                detail: err.message,
+                timestamp: new Date().toLocaleTimeString(),
+              },
+            ]);
+            setIsStreaming(false);
+          },
+          onFinish: () => {
+            setIsStreaming(false);
+            refreshHealth();
+            loadAuditData();
+          },
+        },
+        controller.signal
+      );
+    } catch (err) {
+      console.error("Streaming trigger error:", err);
+      setIsStreaming(false);
+    }
+  };
+
+  const handleAbortStream = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsStreaming(false);
+  };
+
+  const handleCreateEndpoint = async (payload: CreateEndpointPayload) => {
+    if (!selectedWorkspaceId) return;
+    let newEp: EndpointItem;
+    if (payload.source_id) {
+      newEp = await createSourceEndpoint(payload.source_id, payload);
+    } else {
+      newEp = await createWorkspaceEndpoint(selectedWorkspaceId, payload);
+    }
+    setEndpoints((prev) => [...prev, newEp]);
+    await loadSourcesData(selectedWorkspaceId);
+    await loadAuditData();
+  };
+
+  const handleOpenEditEndpoint = (endpoint: EndpointItem) => {
+    setEditingEndpoint(endpoint);
+    setIsEditModalOpen(true);
+  };
+
+  const handleUpdateEndpoint = async (
+    endpointId: string,
+    payload: UpdateEndpointPayload
+  ) => {
+    if (!selectedWorkspaceId) return;
+    await updateEndpoint(endpointId, payload);
+    await Promise.all([
+      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+      loadSourcesData(selectedWorkspaceId),
+      loadAuditData(),
+    ]);
+  };
+
+  const handleToggleEndpoint = async (endpoint: EndpointItem, enabled: boolean) => {
+    if (!selectedWorkspaceId) return;
+    await updateEndpoint(endpoint.id, { is_enabled: enabled });
+    await Promise.all([
+      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+      loadSourcesData(selectedWorkspaceId),
+      loadAuditData(),
+    ]);
+  };
+
+  const handleDeleteEndpoint = async (endpoint: EndpointItem) => {
+    if (!selectedWorkspaceId) return;
+    await deleteEndpoint(endpoint.id);
+    await Promise.all([
+      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+      loadSourcesData(selectedWorkspaceId),
+      loadAuditData(),
+    ]);
+  };
+
+  const handleDeleteSource = async (source: APISourceItem) => {
+    if (!selectedWorkspaceId) return;
+    await deleteAPISource(source.id);
+    await Promise.all([
+      loadSourcesData(selectedWorkspaceId),
+      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+      loadAuditData(),
+    ]);
+  };
+
+  const handleUpdateWorkspacePrompt = async (prompt: string) => {
+    if (!selectedWorkspaceId) return;
+    const updated = await updateWorkspace(selectedWorkspaceId, {
+      system_prompt: prompt.trim() || null,
+    });
+    setWorkspaces((prev) =>
+      prev.map((w) => (w.id === updated.id ? { ...w, system_prompt: updated.system_prompt } : w))
+    );
+    await loadAuditData();
+  };
+
+  const handleOpenAddEndpoint = (source?: APISourceItem) => {
+    setTargetAddEndpointSource(source || null);
+    setIsAddModalOpen(true);
+  };
+
+  const activeWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId);
+
+  return (
+    <div className="min-h-screen bg-surface-base text-gray-100 flex flex-col font-sans selection:bg-brand-600 selection:text-white">
+      {/* Platform Header */}
+      <Header
+        health={health}
+        workspaces={workspaces}
+        selectedWorkspaceId={selectedWorkspaceId}
+        onSelectWorkspace={setSelectedWorkspaceId}
+        onRefreshHealth={refreshHealth}
+        isRefreshingHealth={isRefreshingHealth}
+      />
+
+      {/* Navigation Bar */}
+      <Navbar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        activeEndpointCount={endpoints.length}
+        activeRuleCount={safetyRules.length}
+      />
+
+      {/* Main Content Workspace Deck */}
+      <main className="flex-1 p-6 max-w-7xl mx-auto w-full flex flex-col">
+        {isLoading ? (
+          <div className="flex-1 flex items-center justify-center">
+            <div className="tactile-convex p-8 rounded-2xl flex items-center space-x-4 border border-surface-border">
+              <div className="w-5 h-5 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
+              <span className="text-sm font-mono text-gray-400">
+                Connecting to Agentic Gateway & Telemetry...
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="flex-1 flex flex-col space-y-6">
+            {/* Mission Operations Deck */}
+            {activeTab === "operation" && (
+              <div className="flex-1 flex flex-col space-y-6">
+                {/* 1. Tactical Status & Workspace Meta */}
+                <div className="tactile-convex p-4 rounded-xl border border-surface-border flex items-center justify-between">
+                  <div className="flex items-center space-x-3">
+                    <div className="w-8 h-8 rounded-lg tactile-concave flex items-center justify-center text-brand-400 border border-brand-500/20">
+                      <Terminal className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h2 className="text-xs font-bold text-white font-mono tracking-wide uppercase">
+                        OPERATIONS MISSION DECK
+                      </h2>
+                      <p className="text-[11px] text-gray-400 font-mono">
+                        Active Workspace:{" "}
+                        <span className="text-brand-300 font-semibold">
+                          {activeWorkspace?.name || "None"}
+                        </span>{" "}
+                        • {endpoints.length} Dynamic Tools Mounted
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center space-x-3 text-xs font-mono">
+                    <span className="px-3 py-1 rounded-md tactile-concave-sm text-gray-400 border border-surface-border">
+                      Slug: {activeWorkspace?.slug || "N/A"}
+                    </span>
+                    <span className="px-3 py-1 rounded-md tactile-concave-sm text-emerald-400 border border-surface-border flex items-center space-x-1.5">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                      <span>GRAPH READY</span>
+                    </span>
+                  </div>
+                </div>
+
+                {/* 2. Agent Persona & System Directives */}
+                <AgentPersonaCard
+                  workspace={activeWorkspace}
+                  onSavePrompt={handleUpdateWorkspacePrompt}
+                />
+
+                {/* 3. Safety Alert Banner */}
+                <SafetyAlertBanner
+                  alerts={alerts}
+                  hasCriticalViolation={hasCriticalViolation}
+                />
+
+                {/* 4. Prompt Directive Console */}
+                <PromptConsole
+                  prompt={prompt}
+                  onChangePrompt={setPrompt}
+                  onSubmit={handleExecuteQuery}
+                  onAbort={handleAbortStream}
+                  isStreaming={isStreaming}
+                  disabled={!selectedWorkspaceId}
+                  sessionId={sessionId}
+                  onResetSession={handleResetSession}
+                />
+
+                {/* 4. Live Plan-and-Solve Execution Graph (React Flow) */}
+                <LiveExecutionGraph
+                  steps={executionSteps}
+                  plan={missionPlan}
+                  isStreaming={isStreaming}
+                />
+
+                {/* 5. Final Answer / Response Card */}
+                <FinalResponseCard
+                  response={finalResponse}
+                  isStreaming={isStreaming}
+                  hasAlerts={alerts.length > 0}
+                />
+              </div>
+            )}
+
+            {/* API Registry Deck */}
+            {activeTab === "registry" && (
+              <div className="flex-1 flex flex-col space-y-6">
+                {/* Header Deck */}
+                <div className="tactile-convex p-5 rounded-xl border border-surface-border flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center space-x-3">
+                    <div className="w-9 h-9 rounded-lg tactile-concave flex items-center justify-center text-brand-400 border border-brand-500/20">
+                      <Layers className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-white font-mono tracking-wide uppercase">
+                        DYNAMIC API & TOOL REGISTRY
+                      </h2>
+                      <p className="text-xs text-gray-400 font-mono">
+                        Workspace: <span className="text-brand-300 font-semibold">{activeWorkspace?.name}</span> • {apiSources.length} Connected Sources • {endpoints.length} Mounted Endpoints
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center space-x-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenAddEndpoint()}
+                      className="tactile-btn flex items-center space-x-1.5 px-3 py-2 rounded-lg text-xs font-mono text-gray-300 hover:text-white border border-surface-border cursor-pointer transition-all"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-gray-400" />
+                      <span>Quick Endpoint</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsRegisterSourceModalOpen(true)}
+                      className="tactile-btn flex items-center space-x-2 px-4 py-2 rounded-lg text-xs font-mono font-bold text-brand-300 border border-brand-500/40 hover:text-white cursor-pointer transition-all bg-brand-500/10"
+                    >
+                      <Key className="w-4 h-4 text-brand-400" />
+                      <span>REGISTER API SOURCE (AUTH)</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Section 1: Connected Upstream API Sources */}
+                <div className="flex flex-col space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <Server className="w-4 h-4 text-brand-400" />
+                      <h3 className="text-xs font-bold text-white font-mono tracking-wider uppercase">
+                        Configured Upstream API Sources
+                      </h3>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-surface-subtle text-brand-300 border border-surface-border">
+                        {apiSources.length} Sources
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-gray-500">
+                      Credentials validated & isolated per workspace
+                    </span>
+                  </div>
+
+                  {apiSources.length === 0 ? (
+                    <div className="tactile-concave rounded-xl border border-surface-border p-6 flex flex-col items-center justify-center text-center text-gray-500 font-mono space-y-2">
+                      <p className="text-xs">No explicit upstream API sources configured yet.</p>
+                      <button
+                        type="button"
+                        onClick={() => setIsRegisterSourceModalOpen(true)}
+                        className="tactile-btn px-4 py-1.5 rounded-lg text-xs text-brand-300 border border-brand-500/30 font-mono font-bold cursor-pointer"
+                      >
+                        + Register First API Source (With Auth)
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-4">
+                      {apiSources.map((source) => (
+                        <APISourceCard
+                          key={source.id}
+                          source={source}
+                          endpoints={endpoints}
+                          onAddEndpointClick={handleOpenAddEndpoint}
+                          onDeleteClick={handleDeleteSource}
+                          onEditEndpoint={handleOpenEditEndpoint}
+                          onDeleteEndpoint={handleDeleteEndpoint}
+                          onToggleEndpoint={handleToggleEndpoint}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Modals */}
+                <AddEndpointModal
+                  isOpen={isAddModalOpen}
+                  onClose={() => {
+                    setIsAddModalOpen(false);
+                    setTargetAddEndpointSource(null);
+                  }}
+                  onSubmit={handleCreateEndpoint}
+                  workspaceName={activeWorkspace?.name || "Workspace"}
+                  targetSource={targetAddEndpointSource}
+                  sources={apiSources}
+                />
+
+                <EditEndpointModal
+                  isOpen={isEditModalOpen}
+                  onClose={() => {
+                    setIsEditModalOpen(false);
+                    setEditingEndpoint(null);
+                  }}
+                  endpoint={editingEndpoint}
+                  onSubmit={handleUpdateEndpoint}
+                  workspaceName={activeWorkspace?.name || "Workspace"}
+                />
+
+                <RegisterSourceModal
+                  isOpen={isRegisterSourceModalOpen}
+                  onClose={() => setIsRegisterSourceModalOpen(false)}
+                  onSubmit={handleCreateSource}
+                  workspaceName={activeWorkspace?.name || "Workspace"}
+                />
+              </div>
+            )}
+
+            {/* Safety & Governance Deck */}
+            {activeTab === "audit" && (
+              <div className="flex-1 flex flex-col space-y-6">
+                {/* Header Banner */}
+                <div className="tactile-convex p-5 rounded-xl border border-surface-border flex items-center justify-between">
+                  <div className="flex items-center space-x-3">
+                    <div className="w-9 h-9 rounded-lg tactile-concave flex items-center justify-center text-emerald-400 border border-emerald-500/20">
+                      <ShieldCheck className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-white font-mono tracking-wide uppercase">
+                        SAFETY RULES & AUDIT GOVERNANCE
+                      </h2>
+                      <p className="text-xs text-gray-400 font-mono">
+                        Declarative Guard Policies & Permanent PostgreSQL Audit Trail
+                      </p>
+                    </div>
+                  </div>
+
+                  <span className="text-xs font-mono px-3 py-1 rounded-md tactile-concave-sm text-gray-400 border border-surface-border">
+                    {safetyRules.length} Active Rules • {auditEvents.length} Logged Events
+                  </span>
+                </div>
+
+                {/* Declarative Rules Grid */}
+                <div>
+                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider font-mono mb-3">
+                    Active Declarative Data Guard Rules
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {safetyRules.map((rule) => (
+                      <div
+                        key={rule.rule_id}
+                        className="tactile-convex p-4 rounded-xl border border-surface-border"
+                      >
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-xs font-mono font-bold text-brand-300">
+                            {rule.rule_id}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
+                              rule.severity === "CRITICAL"
+                                ? "bg-red-500/10 text-red-400 border border-red-500/30 glow-red"
+                                : "bg-amber-500/10 text-amber-400 border border-amber-500/30"
+                            }`}
+                          >
+                            {rule.severity}
+                          </span>
+                        </div>
+                        <p className="text-xs font-mono text-gray-300 mb-2">{rule.message}</p>
+                        <div className="p-2 rounded bg-surface-base border border-surface-border text-[11px] font-mono text-gray-400 flex items-center justify-between">
+                          <span>Metric: {rule.metric}</span>
+                          <span>
+                            Condition: {rule.operator} {String(rule.threshold)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Audit & Runs Observability Table */}
+                <div>
+                  <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider font-mono mb-3">
+                    Observability & Immutable Logs
+                  </h3>
+                  <AuditTable
+                    auditEvents={auditEvents}
+                    agentRuns={agentRuns}
+                    onRefresh={loadAuditData}
+                    isRefreshing={isRefreshingAudit}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Tactical Status Footer */}
+      <footer className="h-10 border-t border-surface-border px-6 flex items-center justify-between text-[11px] font-mono text-gray-500 bg-surface-base">
+        <div className="flex items-center space-x-4">
+          <div className="flex items-center space-x-1.5">
+            <Database className="w-3.5 h-3.5 text-gray-400" />
+            <span>DB: langgraph_migration_db</span>
+          </div>
+          <span>•</span>
+          <div className="flex items-center space-x-1.5">
+            <Info className="w-3.5 h-3.5 text-gray-400" />
+            <span>Workspace ID: {selectedWorkspaceId || "None"}</span>
+          </div>
+        </div>
+        <div className="flex items-center space-x-2">
+          <span>LANGGRAPH REACTIVE SUPERVISOR</span>
+          <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+        </div>
+      </footer>
+    </div>
+  );
+}

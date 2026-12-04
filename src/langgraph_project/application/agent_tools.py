@@ -5,6 +5,7 @@ import uuid
 from typing import Any, Callable
 
 from langchain_core.tools import StructuredTool
+from langgraph.config import get_stream_writer
 from pydantic import Field, create_model
 from sqlalchemy.orm import Session
 
@@ -56,7 +57,16 @@ def _build_tool_description(
         for p in parameters:
             req_str = "required" if p.is_required else f"optional, default={p.default_value!r}"
             desc = f": {p.description}" if p.description else ""
-            rules_str = f" [rules: {p.validation_rules}]" if p.validation_rules else ""
+            rule_hints: list[str] = []
+            rules = p.validation_rules if isinstance(p.validation_rules, dict) else {}
+            if rules.get("auto_uppercase") or rules.get("uppercase"):
+                rule_hints.append("auto-uppercased")
+            if rules.get("aliases"):
+                alias_items = [f"{k}->{v}" for k, v in list(rules["aliases"].items())[:3]]
+                rule_hints.append(f"aliases: {', '.join(alias_items)}")
+            if rules.get("enum"):
+                rule_hints.append(f"enum: {rules['enum']}")
+            rules_str = f" [{'; '.join(rule_hints)}]" if rule_hints else (f" [rules: {p.validation_rules}]" if p.validation_rules else "")
             param_lines.append(
                 f"  - {p.name} ({p.location}, {p.data_type}, {req_str}){rules_str}{desc}"
             )
@@ -96,9 +106,22 @@ def _create_args_schema_for_endpoint(
         py_type = _PYTHON_TYPE_MAP[param.data_type]
         default_val = ... if param.is_required else param.default_value
 
+        param_desc = param.description or f"Input value for '{param.name}' ({param.data_type})."
+        rules = param.validation_rules if isinstance(param.validation_rules, dict) else {}
+        rule_hints: list[str] = []
+        if rules.get("auto_uppercase") or rules.get("uppercase"):
+            rule_hints.append("auto-uppercased")
+        if rules.get("aliases"):
+            alias_items = [f"{k}->{v}" for k, v in list(rules["aliases"].items())[:3]]
+            rule_hints.append(f"aliases: {', '.join(alias_items)}")
+        if rules.get("enum"):
+            rule_hints.append(f"allowed: {rules['enum']}")
+        if rule_hints:
+            param_desc = f"{param_desc} [{'; '.join(rule_hints)}]"
+
         field_definitions[param.name] = (
             py_type,
-            Field(default=default_val, description=param.description or ""),
+            Field(default=default_val, description=param_desc),
         )
 
     if version.http_method in BODY_METHODS or version.request_body_schema:
@@ -117,11 +140,21 @@ def _create_args_schema_for_endpoint(
     )
 
 
+def _emit_tool_stream_event(payload: dict[str, Any]) -> None:
+    """Safely emit a live tool execution event if running inside a LangGraph stream."""
+    try:
+        writer = get_stream_writer()
+        writer(payload)
+    except Exception:
+        pass
+
+
 def _make_tool_executor(
     execution_service: APIExecutionService,
     workspace_id: uuid.UUID,
     endpoint_id: uuid.UUID,
     has_body: bool,
+    operation_key: str = "",
 ) -> Callable[..., str]:
     def _execute(**kwargs: Any) -> str:
         json_body = None
@@ -129,6 +162,13 @@ def _make_tool_executor(
 
         if has_body and "body" in parameters:
             json_body = parameters.pop("body")
+
+        if operation_key:
+            _emit_tool_stream_event({
+                "event": "tool_executing",
+                "tool": operation_key,
+                "args": parameters,
+            })
 
         try:
             result = execution_service.execute(
@@ -206,6 +246,7 @@ def create_tool_from_endpoint(
         workspace_id=workspace_id,
         endpoint_id=endpoint.id,
         has_body=has_body,
+        operation_key=endpoint.operation_key,
     )
 
     return StructuredTool(

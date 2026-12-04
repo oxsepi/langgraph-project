@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Generator, Sequence
+from datetime import datetime, timezone, timedelta
 import json
+import time
 from typing import Any
 import uuid
 
@@ -18,12 +20,134 @@ from langgraph_project.api.schemas import (
 )
 from langgraph_project.application.agent_tools import load_workspace_tools
 from langgraph_project.application.api_execution_service import APIExecutionService
+from langgraph_project.application.conversation_service import ConversationMemoryService
 from langgraph_project.database.connection import session_scope
+from langgraph_project.database.models.agent_run import AgentRun, AgentRunStep
+from langgraph_project.database.models.audit_event import AuditEvent
 from langgraph_project.graph.builder import build_agent_graph
 from langgraph_project.graph.llm import get_local_chat_model
-from langgraph_project.processing.rule_engine import RuleDefinition
+from langgraph_project.database.models.metric_definition import MetricDefinition
+from langgraph_project.database.models.workspace import Workspace
+from langgraph_project.processing.rule_engine import RuleDefinition, RuleEvaluator
+from sqlalchemy import select
 
 router = APIRouter(prefix="/agent", tags=["Agent"])
+
+DEFAULT_SYSTEM_PROMPT = (
+    "You are an autonomous engineering, operations, and telemetry AI assistant. "
+    "You have access to dynamic API tools mounted to this workspace. "
+    "When answering questions, call the appropriate tools. You may call multiple distinct tools if needed."
+)
+
+CORE_AGENT_DIRECTIVES = (
+    "\n\nCORE EXECUTION GUIDELINES:\n"
+    "1. Multi-Item & Multi-Query Directive:\n"
+    "   When the user asks for multiple items, entities, or metrics (e.g. multiple assets, cities, sensors, or parameters):\n"
+    "   - You MUST invoke tools for ALL requested items.\n"
+    "   - In your final response, you MUST synthesize and explicitly report the findings for EVERY requested item (using structured bullet points or tables).\n"
+    "   - NEVER report only the last tool result or omit earlier tool findings.\n"
+    "2. Error & Loop Prevention:\n"
+    "   - If a tool indicates that an endpoint requires a paid subscription or is unauthorized, explain the restriction clearly and do not retry.\n"
+    "   - Never repeat identical failing calls.\n"
+    "   - Always synthesize your best answer based on the real telemetry received."
+)
+
+
+def save_agent_run_and_audit(
+    workspace_id: uuid.UUID,
+    prompt: str,
+    steps_data: list[dict[str, Any]],
+    alerts_data: list[dict[str, Any]],
+    has_critical: bool,
+    final_response: str | None,
+    latency_ms: float | None = None,
+    error_message: str | None = None,
+    session_id: uuid.UUID | None = None,
+) -> uuid.UUID:
+    """Persist an agent execution run, its individual steps, and corresponding audit events."""
+    try:
+        with session_scope() as session:
+            run_id = uuid.uuid4()
+            run_status = (
+                "failed"
+                if error_message
+                else ("blocked_by_guard" if has_critical else "completed")
+            )
+            now = datetime.now(timezone.utc)
+            duration = latency_ms if (latency_ms is not None and latency_ms > 0) else 100.0
+            started = now - timedelta(milliseconds=duration)
+
+            run = AgentRun(
+                id=run_id,
+                workspace_id=workspace_id,
+                session_id=session_id,
+                prompt=prompt,
+                status=run_status,
+                total_steps=len(steps_data),
+                final_response=final_response,
+                latency_ms=latency_ms,
+                error_message=error_message,
+                started_at=started,
+                completed_at=now,
+            )
+            session.add(run)
+            session.flush()
+
+            for idx, s in enumerate(steps_data, start=1):
+                out = s.get("tool_output")
+                formatted_out = out if isinstance(out, dict) else ({"raw": out} if out else None)
+                step = AgentRunStep(
+                    id=uuid.uuid4(),
+                    agent_run_id=run_id,
+                    step_index=idx,
+                    node_name=s.get("node_name", "agent"),
+                    step_type=s.get("step_type", "thought"),
+                    tool_name=s.get("tool_name"),
+                    tool_args=s.get("tool_args") or {},
+                    tool_output=formatted_out,
+                    alerts=s.get("alerts") or [],
+                    has_critical_violation=s.get("has_critical_violation", False),
+                )
+                session.add(step)
+
+            # Audit events
+            if has_critical:
+                audit = AuditEvent(
+                    id=uuid.uuid4(),
+                    workspace_id=workspace_id,
+                    actor_type="agent",
+                    event_category="data_guard",
+                    severity="CRITICAL",
+                    action="block_execution",
+                    details={
+                        "run_id": str(run_id),
+                        "prompt": prompt[:120],
+                        "alerts": alerts_data,
+                    },
+                )
+                session.add(audit)
+
+            # Execution audit event
+            run_audit = AuditEvent(
+                id=uuid.uuid4(),
+                workspace_id=workspace_id,
+                actor_type="agent",
+                event_category="agent_execution",
+                severity="INFO" if not error_message else "CRITICAL",
+                action="execution_completed" if not error_message else "execution_failed",
+                details={
+                    "run_id": str(run_id),
+                    "prompt": prompt[:120],
+                    "steps_count": len(steps_data),
+                    "status": run_status,
+                },
+            )
+            session.add(run_audit)
+            session.commit()
+            return run_id
+    except Exception as e:
+        print("Failed to persist agent run or audit event:", e)
+        return uuid.uuid4()
 
 
 def get_db_session() -> Generator[Session, None, None]:
@@ -42,9 +166,11 @@ def get_chat_model() -> Any:
     return get_local_chat_model()
 
 
-def get_safety_rules() -> dict[str, Sequence[RuleDefinition]]:
-    """Provide active declarative safety rules."""
-    return {
+def get_safety_rules(
+    session: Session = Depends(get_db_session),
+) -> dict[str, Sequence[RuleDefinition]]:
+    """Provide active declarative safety rules (combining defaults and database metrics)."""
+    rules_dict: dict[str, list[RuleDefinition]] = {
         "pressure_psi": [
             RuleDefinition(
                 rule_id="p_crit",
@@ -62,12 +188,27 @@ def get_safety_rules() -> dict[str, Sequence[RuleDefinition]]:
             ),
         ]
     }
+    try:
+        metrics = session.scalars(
+            select(MetricDefinition).where(MetricDefinition.is_active.is_(True))
+        ).all()
+        for m in metrics:
+            parsed = RuleEvaluator.parse_rules_from_metric(m)
+            if parsed:
+                if m.key in rules_dict:
+                    rules_dict[m.key].extend(parsed)
+                else:
+                    rules_dict[m.key] = list(parsed)
+    except Exception:
+        pass
+    return rules_dict
 
 
 def _extract_steps_and_answer(messages: list[Any]) -> tuple[str, list[AgentStep]]:
     """Parse LangGraph messages history into structured steps and final answer."""
     steps: list[AgentStep] = []
     final_answer = ""
+    ai_thought_pieces: list[str] = []
 
     for msg in messages:
         if isinstance(msg, HumanMessage):
@@ -85,7 +226,10 @@ def _extract_steps_and_answer(messages: list[Any]) -> tuple[str, list[AgentStep]
             if msg.content:
                 content_str = str(msg.content)
                 steps.append(AgentStep(step_type="ai_thought", content=content_str))
-                final_answer = content_str
+                if not getattr(msg, "tool_calls", None):
+                    final_answer = content_str
+                else:
+                    ai_thought_pieces.append(content_str)
         elif isinstance(msg, ToolMessage):
             tool_out: Any = msg.content
             if isinstance(tool_out, str):
@@ -101,6 +245,9 @@ def _extract_steps_and_answer(messages: list[Any]) -> tuple[str, list[AgentStep]
                 )
             )
 
+    if not final_answer and ai_thought_pieces:
+        final_answer = ai_thought_pieces[-1]
+
     return final_answer, steps
 
 
@@ -113,6 +260,7 @@ def execute_agent_query(
     safety_rules: dict[str, Sequence[RuleDefinition]] = Depends(get_safety_rules),
 ) -> AgentQueryResponse:
     """Execute LangGraph agent workflow with dynamic workspace tools and declarative safety guards."""
+    start_time = time.perf_counter()
     try:
         tools = load_workspace_tools(
             session=session,
@@ -120,19 +268,46 @@ def execute_agent_query(
             execution_service=execution_service,
         )
 
+        ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
+        base_prompt = (ws.system_prompt.strip() if (ws and ws.system_prompt and ws.system_prompt.strip()) else DEFAULT_SYSTEM_PROMPT)
+        effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+
+        recent_messages, older_summary = ConversationMemoryService.get_session_history(
+            session=session,
+            workspace_id=request.workspace_id,
+            session_id=request.session_id,
+            max_recent_turns=5,
+        )
+
+        if older_summary:
+            effective_system_prompt += f"\n\nContext summary of earlier messages in this conversation:\n{older_summary}"
+
         graph = build_agent_graph(
             model=chat_model,
             tools=tools,
+            system_prompt=effective_system_prompt,
             rules_by_metric=safety_rules,
         )
 
         initial_state = {
-            "messages": [HumanMessage(content=request.prompt)],
+            "messages": list(recent_messages) + [HumanMessage(content=request.prompt)],
             "workspace_id": request.workspace_id,
         }
 
-        final_state = graph.invoke(initial_state)
+        final_state = graph.invoke(initial_state, config={"recursion_limit": 25})
     except Exception as exc:
+        latency = (time.perf_counter() - start_time) * 1000.0
+        save_agent_run_and_audit(
+            workspace_id=request.workspace_id,
+            prompt=request.prompt,
+            steps_data=[],
+            alerts_data=[],
+            has_critical=True,
+            final_response=None,
+            latency_ms=latency,
+            error_message=str(exc),
+            session_id=request.session_id,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Agent graph execution failed: {exc}",
@@ -153,12 +328,47 @@ def execute_agent_query(
         for a in raw_alerts
     ]
 
+    has_crit = bool(final_state.get("has_critical_violation", False))
+    latency = (time.perf_counter() - start_time) * 1000.0
+
+    save_agent_run_and_audit(
+        workspace_id=request.workspace_id,
+        prompt=request.prompt,
+        steps_data=[
+            {
+                "node_name": "agent",
+                "step_type": s.step_type,
+                "tool_name": s.tool_name,
+                "tool_args": s.tool_args,
+                "tool_output": s.tool_output,
+            }
+            for s in steps
+        ],
+        alerts_data=[
+            {
+                "rule_id": a.rule_id,
+                "metric": a.metric,
+                "observed_value": a.observed_value,
+                "threshold": a.threshold,
+                "severity": a.severity,
+                "message": a.message,
+            }
+            for a in alerts
+        ],
+        has_critical=has_crit,
+        final_response=final_answer,
+        latency_ms=latency,
+        session_id=request.session_id,
+    )
+
     return AgentQueryResponse(
         answer=final_answer or "Agent completed reasoning without final text.",
         workspace_id=request.workspace_id,
+        session_id=request.session_id,
         steps=steps,
+        plan=final_state.get("plan", []),
         alerts=alerts,
-        has_critical_violation=bool(final_state.get("has_critical_violation", False)),
+        has_critical_violation=has_crit,
     )
 
 
@@ -166,15 +376,58 @@ def generate_agent_events(
     graph: Any,
     initial_state: dict[str, Any],
     workspace_id: uuid.UUID,
+    session_id: uuid.UUID | None = None,
+    prompt: str = "",
+    context_meta: dict[str, Any] | None = None,
 ) -> Generator[str, None, None]:
-    """Yield Server-Sent Events (SSE) representing agent execution steps."""
-    yield f"data: {json.dumps({'event': 'start', 'prompt': initial_state['messages'][0].content, 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
+    """Yield Server-Sent Events (SSE) representing agent execution steps and persist observability logs."""
+    prompt_str = prompt or (initial_state["messages"][-1].content if initial_state.get("messages") else "")
+    yield f"data: {json.dumps({'event': 'start', 'prompt': prompt_str, 'workspace_id': str(workspace_id), 'session_id': str(session_id) if session_id else None}, ensure_ascii=False)}\n\n"
 
+    meta = context_meta or {}
+    context_payload = {
+        "event": "context_loaded",
+        "tools_count": meta.get("tools_count", 0),
+        "tool_names": meta.get("tool_names", []),
+        "memory_turns": meta.get("memory_turns", 0),
+        "has_summary": meta.get("has_summary", False),
+        "rules_count": meta.get("rules_count", 0),
+    }
+    yield f"data: {json.dumps(context_payload, ensure_ascii=False)}\n\n"
+
+    start_time = time.perf_counter()
+    collected_steps: list[dict[str, Any]] = []
+    collected_alerts: list[dict[str, Any]] = []
+    has_critical_violation = False
+    last_ai_content = ""
     last_tools_results: list[dict[str, Any]] = []
+    last_plan_count = 0
 
     try:
-        for chunk in graph.stream(initial_state, stream_mode="updates"):
+        for mode, chunk in graph.stream(
+            initial_state,
+            stream_mode=["updates", "custom"],
+            config={"recursion_limit": 25},
+        ):
+            if mode == "custom":
+                if isinstance(chunk, dict):
+                    yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+                continue
+
             for node_name, node_update in chunk.items():
+                if not isinstance(node_update, dict):
+                    continue
+
+                if "plan" in node_update and node_update["plan"]:
+                    plan_items = node_update["plan"]
+                    if len(plan_items) > last_plan_count:
+                        last_plan_count = len(plan_items)
+                        plan_event = {
+                            "event": "plan_created",
+                            "plan": plan_items,
+                        }
+                        yield f"data: {json.dumps(plan_event, ensure_ascii=False)}\n\n"
+
                 if node_name == "agent":
                     messages = node_update.get("messages", [])
                     for msg in messages:
@@ -186,12 +439,24 @@ def generate_agent_events(
                                         "tool": tc.get("name"),
                                         "args": tc.get("args"),
                                     }
+                                    collected_steps.append({
+                                        "node_name": "agent",
+                                        "step_type": "tool_call",
+                                        "tool_name": tc.get("name"),
+                                        "tool_args": tc.get("args"),
+                                    })
                                     yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
                             if msg.content:
+                                last_ai_content = str(msg.content)
                                 payload = {
                                     "event": "ai_message",
-                                    "content": str(msg.content),
+                                    "content": last_ai_content,
                                 }
+                                collected_steps.append({
+                                    "node_name": "agent",
+                                    "step_type": "ai_thought",
+                                    "tool_output": last_ai_content,
+                                })
                                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
                 elif node_name == "tools":
@@ -213,6 +478,10 @@ def generate_agent_events(
                 elif node_name == "process_and_guard":
                     alerts = node_update.get("alerts", [])
                     has_crit = node_update.get("has_critical_violation", False)
+                    if has_crit:
+                        has_critical_violation = True
+                    if alerts:
+                        collected_alerts.extend(alerts)
                     enriched_msgs = node_update.get("messages", [])
 
                     if last_tools_results:
@@ -225,6 +494,14 @@ def generate_agent_events(
                                 "alerts": alerts,
                                 "has_critical_violation": has_crit,
                             }
+                            collected_steps.append({
+                                "node_name": "tools",
+                                "step_type": "tool_result",
+                                "tool_name": t_res.get("tool_name"),
+                                "tool_output": final_output if isinstance(final_output, dict) else {"raw": str(final_output)},
+                                "alerts": alerts,
+                                "has_critical_violation": has_crit,
+                            })
                             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
                         last_tools_results = []
                     elif enriched_msgs:
@@ -243,11 +520,51 @@ def generate_agent_events(
                                 "alerts": alerts,
                                 "has_critical_violation": has_crit,
                             }
+                            collected_steps.append({
+                                "node_name": "tools",
+                                "step_type": "tool_result",
+                                "tool_name": getattr(em, "name", None),
+                                "tool_output": parsed if isinstance(parsed, dict) else {"raw": str(parsed)},
+                                "alerts": alerts,
+                                "has_critical_violation": has_crit,
+                            })
                             yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
-        yield f"data: {json.dumps({'event': 'completed', 'workspace_id': str(workspace_id)}, ensure_ascii=False)}\n\n"
+                    guard_payload = {
+                        "event": "guard_checked",
+                        "alerts": alerts,
+                        "has_critical_violation": has_crit,
+                        "rules_evaluated": meta.get("rules_count", 0),
+                    }
+                    yield f"data: {json.dumps(guard_payload, ensure_ascii=False)}\n\n"
+
+        latency = (time.perf_counter() - start_time) * 1000.0
+        save_agent_run_and_audit(
+            workspace_id=workspace_id,
+            prompt=prompt_str,
+            steps_data=collected_steps,
+            alerts_data=collected_alerts,
+            has_critical=has_critical_violation,
+            final_response=last_ai_content or "Execution completed.",
+            latency_ms=latency,
+            session_id=session_id,
+        )
+
+        yield f"data: {json.dumps({'event': 'completed', 'workspace_id': str(workspace_id), 'session_id': str(session_id) if session_id else None}, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
     except Exception as exc:
+        latency = (time.perf_counter() - start_time) * 1000.0
+        save_agent_run_and_audit(
+            workspace_id=workspace_id,
+            prompt=prompt_str,
+            steps_data=collected_steps,
+            alerts_data=collected_alerts,
+            has_critical=True,
+            final_response=None,
+            latency_ms=latency,
+            error_message=str(exc),
+            session_id=session_id,
+        )
         err_payload = {"event": "error", "message": str(exc)}
         yield f"data: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
@@ -268,18 +585,53 @@ def stream_agent_query(
         execution_service=execution_service,
     )
 
+    ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
+    base_prompt = (ws.system_prompt.strip() if (ws and ws.system_prompt and ws.system_prompt.strip()) else DEFAULT_SYSTEM_PROMPT)
+    effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+
+    recent_messages, older_summary = ConversationMemoryService.get_session_history(
+        session=session,
+        workspace_id=request.workspace_id,
+        session_id=request.session_id,
+        max_recent_turns=5,
+    )
+
+    if older_summary:
+        effective_system_prompt += f"\n\nContext summary of earlier messages in this conversation:\n{older_summary}"
+
     graph = build_agent_graph(
         model=chat_model,
         tools=tools,
+        system_prompt=effective_system_prompt,
         rules_by_metric=safety_rules,
     )
 
     initial_state = {
-        "messages": [HumanMessage(content=request.prompt)],
+        "messages": list(recent_messages) + [HumanMessage(content=request.prompt)],
         "workspace_id": request.workspace_id,
     }
 
+    context_meta = {
+        "tools_count": len(tools),
+        "tool_names": [t.name for t in tools],
+        "memory_turns": len(recent_messages) // 2,
+        "has_summary": bool(older_summary),
+        "rules_count": sum(len(r) for r in safety_rules.values()),
+    }
+
     return StreamingResponse(
-        generate_agent_events(graph, initial_state, request.workspace_id),
+        generate_agent_events(
+            graph=graph,
+            initial_state=initial_state,
+            workspace_id=request.workspace_id,
+            session_id=request.session_id,
+            prompt=request.prompt,
+            context_meta=context_meta,
+        ),
         media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
