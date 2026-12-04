@@ -15,6 +15,7 @@ import { EditEndpointModal } from "./components/registry/EditEndpointModal";
 import { APISourceCard } from "./components/registry/APISourceCard";
 import { RegisterSourceModal } from "./components/registry/RegisterSourceModal";
 import { ImportOpenAPIModal } from "./components/registry/ImportOpenAPIModal";
+import { EndpointRulesModal } from "./components/registry/EndpointRulesModal";
 import { AuditTable } from "./components/audit/AuditTable";
 import {
   HealthStatus,
@@ -68,6 +69,7 @@ export default function App(): JSX.Element {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingEndpoint, setEditingEndpoint] = useState<EndpointItem | null>(null);
+  const [rulesEndpoint, setRulesEndpoint] = useState<EndpointItem | null>(null);
 
   // Load API Sources
   const loadSourcesData = useCallback(async (wsId: string) => {
@@ -944,6 +946,7 @@ export default function App(): JSX.Element {
                           onAddEndpointClick={handleOpenAddEndpoint}
                           onDeleteClick={handleDeleteSource}
                           onEditEndpoint={handleOpenEditEndpoint}
+                          onManageEndpointRules={(ep) => setRulesEndpoint(ep)}
                           onDeleteEndpoint={handleDeleteEndpoint}
                           onToggleEndpoint={handleToggleEndpoint}
                         />
@@ -1001,6 +1004,16 @@ export default function App(): JSX.Element {
                       fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
                       loadAuditData(),
                     ]);
+                  }}
+                />
+
+                <EndpointRulesModal
+                  isOpen={rulesEndpoint !== null}
+                  onClose={() => setRulesEndpoint(null)}
+                  endpoint={rulesEndpoint}
+                  onRulesChanged={() => {
+                    fetchSafetyRules().then(setSafetyRules).catch(() => {});
+                    loadAuditData();
                   }}
                 />
               </div>

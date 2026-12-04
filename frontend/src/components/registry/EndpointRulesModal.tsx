@@ -1,0 +1,476 @@
+import React, { useState, useEffect, useCallback } from "react";
+import {
+  X,
+  ShieldAlert,
+  Plus,
+  Trash2,
+  Play,
+  Loader2,
+  AlertCircle,
+  CheckCircle2,
+} from "lucide-react";
+import {
+  EndpointItem,
+  EndpointRuleItem,
+  CreateEndpointRulePayload,
+  TestEndpointRuleResponse,
+} from "../../types/workspace";
+import {
+  fetchEndpointRules,
+  createEndpointRule,
+  deleteEndpointRule,
+  testEndpointRule,
+} from "../../api/client";
+
+interface EndpointRulesModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  endpoint: EndpointItem | null;
+  onRulesChanged?: () => void;
+}
+
+export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
+  isOpen,
+  onClose,
+  endpoint,
+  onRulesChanged,
+}) => {
+  const [rules, setRules] = useState<EndpointRuleItem[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // New rule form state
+  const [sourcePath, setSourcePath] = useState("");
+  const [operator, setOperator] = useState(">");
+  const [thresholdText, setThresholdText] = useState("");
+  const [thresholdMaxText, setThresholdMaxText] = useState("");
+  const [severity, setSeverity] = useState<"INFO" | "WARNING" | "CRITICAL">("WARNING");
+  const [message, setMessage] = useState("");
+  const [sourceUnit, setSourceUnit] = useState("");
+  const [targetUnit, setTargetUnit] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Dry-run tester state
+  const [sampleJsonText, setSampleJsonText] = useState('{\n  "data": {\n    "value": 100\n  }\n}');
+  const [isTesting, setIsTesting] = useState(false);
+  const [testResult, setTestResult] = useState<TestEndpointRuleResponse | null>(null);
+
+  const loadRules = useCallback(async () => {
+    if (!endpoint) return;
+    setIsLoading(true);
+    setError(null);
+    try {
+      const data = await fetchEndpointRules(endpoint.id);
+      setRules(data);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to load endpoint rules.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [endpoint]);
+
+  useEffect(() => {
+    if (isOpen && endpoint) {
+      loadRules();
+      setTestResult(null);
+    }
+  }, [isOpen, endpoint, loadRules]);
+
+  if (!isOpen || !endpoint) return null;
+
+  const parseThresholdValue = (): unknown => {
+    const parseScalar = (raw: string): unknown => {
+      const trimmed = raw.trim();
+      if (trimmed === "true") return true;
+      if (trimmed === "false") return false;
+      const num = Number(trimmed);
+      if (trimmed !== "" && !Number.isNaN(num)) return num;
+      return trimmed;
+    };
+
+    if (operator === "between" || operator === "outside") {
+      return [parseScalar(thresholdText), parseScalar(thresholdMaxText)];
+    }
+    return parseScalar(thresholdText);
+  };
+
+  const handleTestDryRun = async () => {
+    setError(null);
+    setTestResult(null);
+    if (!sourcePath.trim() || !thresholdText.trim()) {
+      setError("Enter both JSON Path and Threshold before running a dry-run test.");
+      return;
+    }
+
+    let parsedSample: unknown;
+    try {
+      parsedSample = JSON.parse(sampleJsonText);
+    } catch {
+      setError("Sample payload must be valid JSON.");
+      return;
+    }
+
+    setIsTesting(true);
+    try {
+      const res = await testEndpointRule(endpoint.id, {
+        sample_payload: parsedSample,
+        source_path: sourcePath.trim(),
+        operator,
+        threshold: parseThresholdValue(),
+        severity,
+        message: message.trim() || `Rule triggered on ${sourcePath.trim()}`,
+        source_unit: sourceUnit.trim() || undefined,
+        unit: targetUnit.trim() || undefined,
+      });
+      setTestResult(res);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Dry-run test failed.");
+    } finally {
+      setIsTesting(false);
+    }
+  };
+
+  const handleCreateRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!sourcePath.trim() || !thresholdText.trim() || !message.trim()) {
+      setError("JSON Path, Threshold, and Alert Message are required.");
+      return;
+    }
+
+    const payload: CreateEndpointRulePayload = {
+      source_path: sourcePath.trim(),
+      operator,
+      threshold: parseThresholdValue(),
+      severity,
+      message: message.trim(),
+      source_unit: sourceUnit.trim() || undefined,
+      unit: targetUnit.trim() || undefined,
+    };
+
+    setIsSaving(true);
+    try {
+      await createEndpointRule(endpoint.id, payload);
+      setSourcePath("");
+      setThresholdText("");
+      setThresholdMaxText("");
+      setMessage("");
+      setSourceUnit("");
+      setTargetUnit("");
+      setTestResult(null);
+      await loadRules();
+      onRulesChanged?.();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to save rule.");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDeleteRule = async (mappingId: string) => {
+    setError(null);
+    try {
+      await deleteEndpointRule(endpoint.id, mappingId);
+      await loadRules();
+      onRulesChanged?.();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to delete rule.");
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+      <div className="tactile-convex w-full max-w-3xl rounded-2xl border border-surface-border shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-surface-border flex items-center justify-between bg-surface-card/40">
+          <div className="flex items-center space-x-3">
+            <div className="w-8 h-8 rounded-lg tactile-concave flex items-center justify-center text-amber-400 border border-amber-500/30">
+              <ShieldAlert className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-white font-mono uppercase tracking-wider">
+                Dynamic Deterministic Rules
+              </h3>
+              <p className="text-[11px] font-mono text-gray-400">
+                Endpoint: <span className="text-brand-300">{endpoint.operation_key}</span> · {endpoint.http_method} {endpoint.path}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-white p-1 rounded-lg"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-6 overflow-y-auto flex-1 flex flex-col space-y-5 font-mono">
+          {error && (
+            <div className="p-3 rounded-lg bg-red-950/30 border border-red-500/40 text-red-300 text-xs flex items-center space-x-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {/* Existing Rules List */}
+          <div>
+            <h4 className="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-2">
+              Active Rules on This Endpoint ({rules.length})
+            </h4>
+            {isLoading ? (
+              <div className="text-xs text-gray-400 flex items-center space-x-2 py-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Loading rules...</span>
+              </div>
+            ) : rules.length === 0 ? (
+              <div className="p-3 rounded-lg bg-surface-base border border-surface-border text-xs text-gray-500">
+                No endpoint-scoped rules configured yet. Add one below targeting any JSON path in this endpoint's response.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {rules.map((r) => (
+                  <div
+                    key={`${r.mapping_id}-${r.operator}-${String(r.threshold)}`}
+                    className="p-3 rounded-lg bg-surface-base border border-surface-border flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center flex-wrap gap-2 text-xs">
+                        <span className="text-brand-300 font-bold">{r.source_path}</span>
+                        <span className="text-white">
+                          {r.operator} {JSON.stringify(r.threshold)}
+                          {r.unit ? ` ${r.unit}` : ""}
+                        </span>
+                        {r.source_unit && r.unit && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
+                            {r.source_unit} → {r.unit}
+                          </span>
+                        )}
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded font-bold ${
+                            r.severity === "CRITICAL"
+                              ? "bg-red-500/20 text-red-400 border border-red-500/40"
+                              : r.severity === "WARNING"
+                              ? "bg-amber-500/20 text-amber-400 border border-amber-500/40"
+                              : "bg-blue-500/20 text-blue-300 border border-blue-500/40"
+                          }`}
+                        >
+                          {r.severity}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-400 mt-1">{r.message}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteRule(r.mapping_id)}
+                      className="p-1.5 rounded hover:bg-red-500/10 text-gray-500 hover:text-red-400 shrink-0"
+                      title="Delete Rule"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Add New Rule Form */}
+          <form onSubmit={handleCreateRule} className="p-4 rounded-xl bg-surface-card/40 border border-surface-border space-y-3">
+            <h4 className="text-[11px] font-bold text-white uppercase tracking-wider flex items-center space-x-1.5">
+              <Plus className="w-3.5 h-3.5 text-brand-400" />
+              <span>Add Dynamic JSON-Path Rule</span>
+            </h4>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block text-[10px] text-gray-400 uppercase mb-1">
+                  Response JSON Path
+                </label>
+                <input
+                  type="text"
+                  value={sourcePath}
+                  onChange={(e) => setSourcePath(e.target.value)}
+                  placeholder="e.g. current_weather.temperature or items[0].price"
+                  className="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] text-gray-400 uppercase mb-1">Operator</label>
+                  <select
+                    value={operator}
+                    onChange={(e) => setOperator(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                  >
+                    <option value=">">&gt;</option>
+                    <option value=">=">&gt;=</option>
+                    <option value="<">&lt;</option>
+                    <option value="<=">&lt;=</option>
+                    <option value="==">==</option>
+                    <option value="!=">!=</option>
+                    <option value="between">between</option>
+                    <option value="outside">outside</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] text-gray-400 uppercase mb-1">Severity</label>
+                  <select
+                    value={severity}
+                    onChange={(e) => setSeverity(e.target.value as "INFO" | "WARNING" | "CRITICAL")}
+                    className="w-full px-2.5 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                  >
+                    <option value="INFO">INFO</option>
+                    <option value="WARNING">WARNING</option>
+                    <option value="CRITICAL">CRITICAL</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] text-gray-400 uppercase mb-1">
+                  {operator === "between" || operator === "outside" ? "Threshold Min" : "Threshold Value"}
+                </label>
+                <input
+                  type="text"
+                  value={thresholdText}
+                  onChange={(e) => setThresholdText(e.target.value)}
+                  placeholder="e.g. 4000 or 45.5"
+                  className="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                  required
+                />
+              </div>
+
+              {(operator === "between" || operator === "outside") ? (
+                <div>
+                  <label className="block text-[10px] text-gray-400 uppercase mb-1">
+                    Threshold Max
+                  </label>
+                  <input
+                    type="text"
+                    value={thresholdMaxText}
+                    onChange={(e) => setThresholdMaxText(e.target.value)}
+                    placeholder="e.g. 5000"
+                    className="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                    required
+                  />
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-gray-400 uppercase mb-1">
+                      Source Unit (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={sourceUnit}
+                      onChange={(e) => setSourceUnit(e.target.value)}
+                      placeholder="e.g. bar, F"
+                      className="w-full px-2.5 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-gray-400 uppercase mb-1">
+                      Target Unit (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={targetUnit}
+                      onChange={(e) => setTargetUnit(e.target.value)}
+                      placeholder="e.g. psi, C"
+                      className="w-full px-2.5 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] text-gray-400 uppercase mb-1">
+                  Alert Message
+                </label>
+                <input
+                  type="text"
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  placeholder="Message displayed when this rule triggers"
+                  className="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                  required
+                />
+              </div>
+            </div>
+
+            {/* Dry-run Sample Tester */}
+            <div className="pt-2 border-t border-surface-border/60 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] text-gray-400 uppercase font-bold">
+                  Dry-Run Sample JSON Payload (Test Path Before Saving)
+                </span>
+                <button
+                  type="button"
+                  onClick={handleTestDryRun}
+                  disabled={isTesting}
+                  className="tactile-btn px-3 py-1 rounded-md text-[11px] text-cyan-300 border border-cyan-500/40 bg-cyan-500/10 flex items-center space-x-1.5"
+                >
+                  {isTesting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />}
+                  <span>Test Rule</span>
+                </button>
+              </div>
+              <textarea
+                rows={3}
+                value={sampleJsonText}
+                onChange={(e) => setSampleJsonText(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-[11px] text-gray-300 font-mono"
+              />
+              {testResult && (
+                <div
+                  className={`p-2.5 rounded-lg border text-[11px] ${
+                    testResult.error
+                      ? "bg-red-950/30 border-red-500/40 text-red-300"
+                      : testResult.triggered
+                      ? "bg-amber-950/30 border-amber-500/40 text-amber-300"
+                      : "bg-emerald-950/30 border-emerald-500/40 text-emerald-300"
+                  }`}
+                >
+                  {testResult.error ? (
+                    <span>Error: {testResult.error}</span>
+                  ) : (
+                    <span>
+                      Extracted: <strong>{JSON.stringify(testResult.extracted_raw_value)}</strong> · Evaluated:{" "}
+                      <strong>
+                        {JSON.stringify(testResult.evaluated_value)}
+                        {testResult.unit ? ` ${testResult.unit}` : ""}
+                      </strong>{" "}
+                      · Status:{" "}
+                      <strong>{testResult.triggered ? `TRIGGERED (${testResult.severity})` : "SAFE (Not Triggered)"}</strong>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-2 flex items-center justify-end space-x-3">
+              <button
+                type="button"
+                onClick={onClose}
+                className="tactile-btn px-4 py-2 rounded-lg text-xs text-gray-300 border border-surface-border"
+              >
+                Close
+              </button>
+              <button
+                type="submit"
+                disabled={isSaving}
+                className="tactile-btn px-4 py-2 rounded-lg text-xs font-bold text-white bg-brand-600/80 border border-brand-500 flex items-center space-x-1.5"
+              >
+                {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                <span>Save Rule</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+};

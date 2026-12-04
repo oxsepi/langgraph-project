@@ -159,6 +159,56 @@ export interface ImportOpenAPISourceOptions {
   secret_value?: string;
 }
 
+export interface EndpointRuleItem {
+  mapping_id: string;
+  endpoint_id: string;
+  endpoint_version_id: string;
+  metric_definition_id: string;
+  metric_key: string;
+  name: string;
+  source_path: string;
+  operator: string;
+  threshold: unknown;
+  severity: "INFO" | "WARNING" | "CRITICAL" | string;
+  message: string;
+  unit?: string | null;
+  source_unit?: string | null;
+  is_active: boolean;
+}
+
+export interface CreateEndpointRulePayload {
+  source_path: string;
+  operator: string;
+  threshold: unknown;
+  severity: "INFO" | "WARNING" | "CRITICAL";
+  message: string;
+  name?: string;
+  metric_key?: string;
+  unit?: string;
+  source_unit?: string;
+}
+
+export interface TestEndpointRulePayload {
+  sample_payload: unknown;
+  source_path: string;
+  operator: string;
+  threshold: unknown;
+  severity: "INFO" | "WARNING" | "CRITICAL";
+  message: string;
+  unit?: string;
+  source_unit?: string;
+}
+
+export interface TestEndpointRuleResponse {
+  extracted_raw_value: unknown;
+  evaluated_value: unknown;
+  unit?: string | null;
+  triggered: boolean;
+  severity: string;
+  message?: string | null;
+  error?: string | null;
+}
+
 
 export interface HealthStatus {
   status: "healthy" | "degraded" | "unhealthy";

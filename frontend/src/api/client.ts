@@ -10,6 +10,10 @@ import {
   RuleInputPayload,
   OpenAPIPreviewResponse,
   ImportOpenAPISourceOptions,
+  EndpointRuleItem,
+  CreateEndpointRulePayload,
+  TestEndpointRulePayload,
+  TestEndpointRuleResponse,
 } from "../types/workspace";
 import { SafetyRule, AuditEventItem, AgentRunItem } from "../types/rules";
 import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
@@ -207,6 +211,45 @@ export async function importOpenAPISource(
     body: formData,
   });
   return handleResponse<APISourceItem>(res);
+}
+
+export async function fetchEndpointRules(endpointId: string): Promise<EndpointRuleItem[]> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/rules`);
+  return handleResponse<EndpointRuleItem[]>(res);
+}
+
+export async function createEndpointRule(
+  endpointId: string,
+  payload: CreateEndpointRulePayload
+): Promise<EndpointRuleItem> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/rules`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<EndpointRuleItem>(res);
+}
+
+export async function deleteEndpointRule(
+  endpointId: string,
+  mappingId: string
+): Promise<{ status: string; mapping_id: string; source_path: string }> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/rules/${mappingId}`, {
+    method: "DELETE",
+  });
+  return handleResponse<{ status: string; mapping_id: string; source_path: string }>(res);
+}
+
+export async function testEndpointRule(
+  endpointId: string,
+  payload: TestEndpointRulePayload
+): Promise<TestEndpointRuleResponse> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/rules/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<TestEndpointRuleResponse>(res);
 }
 
 
