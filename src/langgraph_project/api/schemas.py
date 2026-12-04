@@ -179,6 +179,10 @@ class RuleItemResponse(BaseModel):
     message: str
     unit: str | None = None
     metric_name: str | None = None
+    source_path: str | None = None
+    endpoint_operation_key: str | None = None
+    when_path: str | None = None
+    when_equals: Any = None
 
 
 class AuditEventItemResponse(BaseModel):
@@ -260,10 +264,13 @@ class EndpointRuleCreateRequest(BaseModel):
     metric_key: str | None = Field(default=None, max_length=100)
     unit: str | None = Field(default=None, max_length=50)
     source_unit: str | None = Field(default=None, max_length=50)
+    when_path: str | None = Field(default=None, max_length=500)
+    when_equals: Any = None
 
 
 class EndpointRuleItemResponse(BaseModel):
     """Dynamic endpoint rule bound via APIFieldMapping and MetricDefinition."""
+    rule_id: str
     mapping_id: uuid.UUID
     endpoint_id: uuid.UUID
     endpoint_version_id: uuid.UUID
@@ -277,6 +284,8 @@ class EndpointRuleItemResponse(BaseModel):
     message: str
     unit: str | None = None
     source_unit: str | None = None
+    when_path: str | None = None
+    when_equals: Any = None
     is_active: bool = True
 
 
@@ -290,6 +299,8 @@ class EndpointRuleTestRequest(BaseModel):
     message: str = Field(default="Rule condition triggered.")
     unit: str | None = None
     source_unit: str | None = None
+    when_path: str | None = None
+    when_equals: Any = None
 
 
 class EndpointRuleTestResponse(BaseModel):

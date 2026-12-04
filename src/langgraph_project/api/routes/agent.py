@@ -174,25 +174,8 @@ def get_chat_model() -> Any:
 def get_safety_rules(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Sequence[RuleDefinition]]:
-    """Provide active declarative safety rules (combining defaults and database metrics)."""
-    rules_dict: dict[str, list[RuleDefinition]] = {
-        "pressure_psi": [
-            RuleDefinition(
-                rule_id="p_crit",
-                operator=">",
-                threshold=4000.0,
-                severity="CRITICAL",
-                message="Downhole pressure exceeded safe 4000 PSI threshold!",
-            ),
-            RuleDefinition(
-                rule_id="p_warn",
-                operator=">",
-                threshold=3500.0,
-                severity="WARNING",
-                message="Downhole pressure elevated above 3500 PSI.",
-            ),
-        ]
-    }
+    """Provide active declarative safety rules loaded dynamically from database MetricDefinitions."""
+    rules_dict: dict[str, list[RuleDefinition]] = {}
     try:
         metrics = session.scalars(
             select(MetricDefinition).where(MetricDefinition.is_active.is_(True))

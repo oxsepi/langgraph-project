@@ -160,6 +160,7 @@ export interface ImportOpenAPISourceOptions {
 }
 
 export interface EndpointRuleItem {
+  rule_id: string;
   mapping_id: string;
   endpoint_id: string;
   endpoint_version_id: string;
@@ -173,6 +174,8 @@ export interface EndpointRuleItem {
   message: string;
   unit?: string | null;
   source_unit?: string | null;
+  when_path?: string | null;
+  when_equals?: unknown;
   is_active: boolean;
 }
 
@@ -186,6 +189,8 @@ export interface CreateEndpointRulePayload {
   metric_key?: string;
   unit?: string;
   source_unit?: string;
+  when_path?: string;
+  when_equals?: unknown;
 }
 
 export interface TestEndpointRulePayload {
@@ -197,6 +202,8 @@ export interface TestEndpointRulePayload {
   message: string;
   unit?: string;
   source_unit?: string;
+  when_path?: string;
+  when_equals?: unknown;
 }
 
 export interface TestEndpointRuleResponse {

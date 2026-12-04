@@ -21,7 +21,7 @@ import {
 import {
   fetchEndpointRules,
   createEndpointRule,
-  deleteEndpointRule,
+  deleteSafetyRule,
   testEndpointRule,
   fetchEndpointParameters,
   discoverEndpointPaths,
@@ -53,6 +53,8 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
   const [message, setMessage] = useState("");
   const [sourceUnit, setSourceUnit] = useState("");
   const [targetUnit, setTargetUnit] = useState("");
+  const [whenPath, setWhenPath] = useState("");
+  const [whenEquals, setWhenEquals] = useState("");
   const [isSaving, setIsSaving] = useState(false);
 
   // Dry-run tester state
@@ -180,6 +182,8 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
         message: message.trim() || `Rule triggered on ${sourcePath.trim()}`,
         source_unit: sourceUnit.trim() || undefined,
         unit: targetUnit.trim() || undefined,
+        when_path: whenPath.trim() || undefined,
+        when_equals: whenPath.trim() ? whenEquals.trim() : undefined,
       });
       setTestResult(res);
     } catch (err: unknown) {
@@ -205,6 +209,8 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
       message: message.trim(),
       source_unit: sourceUnit.trim() || undefined,
       unit: targetUnit.trim() || undefined,
+      when_path: whenPath.trim() || undefined,
+      when_equals: whenPath.trim() ? whenEquals.trim() : undefined,
     };
 
     setIsSaving(true);
@@ -216,6 +222,8 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
       setMessage("");
       setSourceUnit("");
       setTargetUnit("");
+      setWhenPath("");
+      setWhenEquals("");
       setTestResult(null);
       await loadRules();
       onRulesChanged?.();
@@ -226,10 +234,10 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
     }
   };
 
-  const handleDeleteRule = async (mappingId: string) => {
+  const handleDeleteRule = async (metricKey: string, ruleId: string) => {
     setError(null);
     try {
-      await deleteEndpointRule(endpoint.id, mappingId);
+      await deleteSafetyRule(metricKey, ruleId);
       await loadRules();
       onRulesChanged?.();
     } catch (err: unknown) {
@@ -291,7 +299,7 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
               <div className="space-y-2">
                 {rules.map((r) => (
                   <div
-                    key={`${r.mapping_id}-${r.operator}-${String(r.threshold)}`}
+                    key={r.rule_id}
                     className="p-3 rounded-lg bg-surface-base border border-surface-border flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
@@ -301,6 +309,11 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
                           {r.operator} {JSON.stringify(r.threshold)}
                           {r.unit ? ` ${r.unit}` : ""}
                         </span>
+                        {r.when_path && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                            when {r.when_path} == {String(r.when_equals)}
+                          </span>
+                        )}
                         {r.source_unit && r.unit && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
                             {r.source_unit} → {r.unit}
@@ -322,7 +335,7 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleDeleteRule(r.mapping_id)}
+                      onClick={() => handleDeleteRule(r.metric_key, r.rule_id)}
                       className="p-1.5 rounded hover:bg-red-500/10 text-gray-500 hover:text-red-400 shrink-0"
                       title="Delete Rule"
                     >
@@ -524,6 +537,32 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
                   </div>
                 </div>
               )}
+
+              <div>
+                <label className="block text-[10px] text-gray-400 uppercase mb-1">
+                  When Filter Path (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={whenPath}
+                  onChange={(e) => setWhenPath(e.target.value)}
+                  placeholder="e.g. symbol, ticker, well_id"
+                  className="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] text-gray-400 uppercase mb-1">
+                  When Equals Value (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={whenEquals}
+                  onChange={(e) => setWhenEquals(e.target.value)}
+                  placeholder="e.g. BTCUSDT or ETHUSDT"
+                  className="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                />
+              </div>
 
               <div className="sm:col-span-2">
                 <label className="block text-[10px] text-gray-400 uppercase mb-1">

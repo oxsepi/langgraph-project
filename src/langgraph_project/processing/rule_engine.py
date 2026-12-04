@@ -21,6 +21,8 @@ class RuleDefinition:
     threshold: Any
     severity: Severity = "WARNING"
     message: str = "Metric threshold condition triggered."
+    when_path: str | None = None
+    when_equals: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +161,9 @@ class RuleEvaluator:
             severity: Severity = item.get("severity", "WARNING")
             message = str(item.get("message") or f"{metric.name or metric.key} condition triggered.")
 
+            when_path = str(item.get("when_path")).strip() if item.get("when_path") else None
+            when_equals = item.get("when_equals") if when_path else None
+
             rules.append(
                 RuleDefinition(
                     rule_id=rule_id,
@@ -166,6 +171,8 @@ class RuleEvaluator:
                     threshold=threshold,
                     severity=severity,
                     message=message,
+                    when_path=when_path,
+                    when_equals=when_equals,
                 )
             )
 

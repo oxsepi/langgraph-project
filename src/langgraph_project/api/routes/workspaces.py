@@ -937,10 +937,35 @@ def update_endpoint(
 @router.get("/rules", response_model=list[RuleItemResponse])
 def list_safety_rules(
     safety_rules: dict[str, Sequence[RuleDefinition]] = Depends(get_safety_rules),
+    session: Session | None = Depends(get_db_session),
 ) -> list[RuleItemResponse]:
     """List declarative safety rules currently enforced on incoming tool telemetry."""
+    from langgraph_project.database.models.api_field_mapping import APIFieldMapping
+
+    mapping_meta_by_metric: dict[str, tuple[str | None, str | None, str | None]] = {}
+    if session is not None and hasattr(session, "execute"):
+        try:
+            stmt = (
+                select(
+                    MetricDefinition.key,
+                    MetricDefinition.unit,
+                    APIFieldMapping.source_path,
+                    APIEndpoint.operation_key,
+                )
+                .outerjoin(APIFieldMapping, APIFieldMapping.metric_definition_id == MetricDefinition.id)
+                .outerjoin(APIEndpointVersion, APIFieldMapping.endpoint_version_id == APIEndpointVersion.id)
+                .outerjoin(APIEndpoint, APIEndpointVersion.endpoint_id == APIEndpoint.id)
+                .where(MetricDefinition.is_active.is_(True))
+            )
+            for m_key, m_unit, s_path, op_key in session.execute(stmt).all():
+                if m_key not in mapping_meta_by_metric:
+                    mapping_meta_by_metric[m_key] = (m_unit, s_path, op_key)
+        except Exception:
+            pass
+
     rule_items: list[RuleItemResponse] = []
     for metric_name, rules in safety_rules.items():
+        m_unit, s_path, op_key = mapping_meta_by_metric.get(metric_name, (None, None, None))
         for r in rules:
             rule_items.append(
                 RuleItemResponse(
@@ -950,9 +975,27 @@ def list_safety_rules(
                     threshold=r.threshold,
                     severity=r.severity,
                     message=r.message,
+                    unit=m_unit,
+                    source_path=s_path,
+                    endpoint_operation_key=op_key,
+                    when_path=r.when_path,
+                    when_equals=r.when_equals,
                 )
             )
     return rule_items
+
+
+@router.delete("/rules/{metric_key}/{rule_id}", status_code=status.HTTP_200_OK)
+def delete_safety_rule(
+    metric_key: str,
+    rule_id: str,
+    session: Session = Depends(get_db_session),
+) -> dict[str, str]:
+    """Delete a declarative safety rule by metric key and rule ID."""
+    try:
+        return EndpointRuleService.delete_rule_by_id(session, metric_key, rule_id)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @router.post(
@@ -1092,6 +1135,7 @@ def list_endpoint_rules(
 
     return [
         EndpointRuleItemResponse(
+            rule_id=item.rule_id,
             mapping_id=item.mapping_id,
             endpoint_id=item.endpoint_id,
             endpoint_version_id=item.endpoint_version_id,
@@ -1105,6 +1149,8 @@ def list_endpoint_rules(
             message=item.message,
             unit=item.unit,
             source_unit=item.source_unit,
+            when_path=item.when_path,
+            when_equals=item.when_equals,
             is_active=item.is_active,
         )
         for item in items
@@ -1135,6 +1181,8 @@ def create_endpoint_rule(
             metric_key=payload.metric_key,
             unit=payload.unit,
             source_unit=payload.source_unit,
+            when_path=payload.when_path,
+            when_equals=payload.when_equals,
         )
     except ResourceNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -1142,6 +1190,7 @@ def create_endpoint_rule(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     return EndpointRuleItemResponse(
+        rule_id=item.rule_id,
         mapping_id=item.mapping_id,
         endpoint_id=item.endpoint_id,
         endpoint_version_id=item.endpoint_version_id,
@@ -1155,6 +1204,8 @@ def create_endpoint_rule(
         message=item.message,
         unit=item.unit,
         source_unit=item.source_unit,
+        when_path=item.when_path,
+        when_equals=item.when_equals,
         is_active=item.is_active,
     )
 
@@ -1194,6 +1245,8 @@ def test_endpoint_rule(
         message=payload.message,
         unit=payload.unit,
         source_unit=payload.source_unit,
+        when_path=payload.when_path,
+        when_equals=payload.when_equals,
     )
     return EndpointRuleTestResponse(
         extracted_raw_value=res.extracted_raw_value,

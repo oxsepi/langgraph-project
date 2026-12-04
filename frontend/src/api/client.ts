@@ -63,6 +63,17 @@ export async function fetchSafetyRules(): Promise<SafetyRule[]> {
   return handleResponse<SafetyRule[]>(res);
 }
 
+export async function deleteSafetyRule(
+  metricKey: string,
+  ruleId: string
+): Promise<{ status: string; metric_key: string; rule_id: string }> {
+  const res = await fetch(
+    `${BASE_URL}/rules/${encodeURIComponent(metricKey)}/${encodeURIComponent(ruleId)}`,
+    { method: "DELETE" }
+  );
+  return handleResponse<{ status: string; metric_key: string; rule_id: string }>(res);
+}
+
 export async function queryAgent(request: AgentQueryRequest): Promise<AgentQueryResponse> {
   const res = await fetch(`${BASE_URL}/agent/query`, {
     method: "POST",

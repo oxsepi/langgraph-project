@@ -35,6 +35,7 @@ import {
   fetchWorkspaceEndpoints,
   fetchWorkspaceSources,
   fetchSafetyRules,
+  deleteSafetyRule,
   createWorkspaceEndpoint,
   createSourceEndpoint,
   createWorkspaceSource,
@@ -48,7 +49,7 @@ import {
   fetchAgentRuns,
 } from "./api/client";
 import { streamAgentQuery } from "./api/stream";
-import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key, Upload } from "lucide-react";
+import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key, Upload, Trash2 } from "lucide-react";
 
 export default function App(): JSX.Element {
   const [activeTab, setActiveTab] = useState<TabType>("operation");
@@ -829,6 +830,10 @@ export default function App(): JSX.Element {
                 <SafetyAlertBanner
                   alerts={alerts}
                   hasCriticalViolation={hasCriticalViolation}
+                  onDismiss={() => {
+                    setAlerts([]);
+                    setHasCriticalViolation(false);
+                  }}
                 />
 
                 {/* 4. Prompt Directive Console */}
@@ -1048,36 +1053,74 @@ export default function App(): JSX.Element {
                   <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider font-mono mb-3">
                     Active Declarative Data Guard Rules
                   </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {safetyRules.map((rule) => (
-                      <div
-                        key={rule.rule_id}
-                        className="tactile-convex p-4 rounded-xl border border-surface-border"
-                      >
-                        <div className="flex items-center justify-between mb-2">
-                          <span className="text-xs font-mono font-bold text-brand-300">
-                            {rule.rule_id}
-                          </span>
-                          <span
-                            className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
-                              rule.severity === "CRITICAL"
-                                ? "bg-red-500/10 text-red-400 border border-red-500/30 glow-red"
-                                : "bg-amber-500/10 text-amber-400 border border-amber-500/30"
-                            }`}
-                          >
-                            {rule.severity}
-                          </span>
+                  {safetyRules.length === 0 ? (
+                    <div className="tactile-concave rounded-xl border border-surface-border p-6 text-center text-xs font-mono text-gray-500">
+                      No active rules configured. Open any endpoint in API Registry and click the shield icon to create dynamic rules.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {safetyRules.map((rule) => (
+                        <div
+                          key={`${rule.metric}-${rule.rule_id}`}
+                          className="tactile-convex p-4 rounded-xl border border-surface-border flex flex-col justify-between"
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-2">
+                              <div className="flex items-center flex-wrap gap-1.5 min-w-0">
+                                <span className="text-xs font-mono font-bold text-brand-300 truncate">
+                                  {rule.endpoint_operation_key || rule.metric}
+                                </span>
+                                {rule.source_path && (
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-surface-subtle text-emerald-300 border border-surface-border">
+                                    {rule.source_path}
+                                  </span>
+                                )}
+                                {rule.when_path && (
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
+                                    when {rule.when_path} == {String(rule.when_equals)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center space-x-1.5 shrink-0">
+                                <span
+                                  className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
+                                    rule.severity === "CRITICAL"
+                                      ? "bg-red-500/10 text-red-400 border border-red-500/30 glow-red"
+                                      : rule.severity === "WARNING"
+                                      ? "bg-amber-500/10 text-amber-400 border border-amber-500/30"
+                                      : "bg-blue-500/10 text-blue-300 border border-blue-500/30"
+                                  }`}
+                                >
+                                  {rule.severity}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await deleteSafetyRule(rule.metric, rule.rule_id);
+                                    const updated = await fetchSafetyRules().catch(() => []);
+                                    setSafetyRules(updated);
+                                    loadAuditData();
+                                  }}
+                                  title="Delete Rule"
+                                  className="p-1 rounded hover:bg-red-500/15 text-gray-500 hover:text-red-400 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                            <p className="text-xs font-mono text-gray-300 mb-2">{rule.message}</p>
+                          </div>
+                          <div className="p-2 rounded bg-surface-base border border-surface-border text-[11px] font-mono text-gray-400 flex items-center justify-between gap-2">
+                            <span className="truncate">ID: {rule.rule_id}</span>
+                            <span className="shrink-0 text-white">
+                              {rule.operator} {JSON.stringify(rule.threshold)}
+                              {rule.unit ? ` ${rule.unit}` : ""}
+                            </span>
+                          </div>
                         </div>
-                        <p className="text-xs font-mono text-gray-300 mb-2">{rule.message}</p>
-                        <div className="p-2 rounded bg-surface-base border border-surface-border text-[11px] font-mono text-gray-400 flex items-center justify-between">
-                          <span>Metric: {rule.metric}</span>
-                          <span>
-                            Condition: {rule.operator} {String(rule.threshold)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Audit & Runs Observability Table */}

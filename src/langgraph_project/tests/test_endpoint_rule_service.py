@@ -362,3 +362,63 @@ def test_extract_json_paths_and_discover_endpoint_paths():
     assert err is None
     assert data == sample
     assert any(p.path == "current_weather.temperature" for p in discovered)
+
+
+def test_when_filter_isolates_multiple_rules_on_same_endpoint():
+    metric_id = uuid.uuid4()
+    metric = MetricDefinition(
+        id=metric_id,
+        workspace_id=uuid.uuid4(),
+        key="get_crypto_price_price",
+        name="Crypto Price",
+        data_type="number",
+        metadata_json={
+            "rules": [
+                {
+                    "id": "btc_high",
+                    "operator": ">",
+                    "threshold": 46700,
+                    "severity": "WARNING",
+                    "message": "BTC above 46700",
+                    "when_path": "symbol",
+                    "when_equals": "BTCUSDT",
+                },
+                {
+                    "id": "eth_low",
+                    "operator": "<",
+                    "threshold": 1450,
+                    "severity": "WARNING",
+                    "message": "ETH below 1450",
+                    "when_path": "symbol",
+                    "when_equals": "ETHUSDT",
+                },
+            ]
+        },
+        is_active=True,
+    )
+    mapping = APIFieldMapping(
+        id=uuid.uuid4(),
+        endpoint_version_id=uuid.uuid4(),
+        metric_definition_id=metric_id,
+        source_path="price",
+        transform_config={},
+        is_required=False,
+        is_active=True,
+    )
+
+    # DOGE at 0.15 must NOT trigger ETH < 1450
+    doge_out = DataGuardPipeline.evaluate_payload(
+        {"status": "success", "data": {"symbol": "DOGEUSDT", "price": "0.15"}},
+        tool_name="get_crypto_price",
+        mappings_by_operation={"get_crypto_price": [(mapping, metric)]},
+    )
+    assert doge_out.alerts == []
+
+    # ETH at 1440 MUST trigger only eth_low
+    eth_out = DataGuardPipeline.evaluate_payload(
+        {"status": "success", "data": {"symbol": "ETHUSDT", "price": "1440.66"}},
+        tool_name="get_crypto_price",
+        mappings_by_operation={"get_crypto_price": [(mapping, metric)]},
+    )
+    assert len(eth_out.alerts) == 1
+    assert eth_out.alerts[0]["rule_id"] == "eth_low"

@@ -47,6 +47,7 @@ class EndpointRuleError(ApplicationServiceError):
 
 @dataclass(frozen=True, slots=True)
 class EndpointRuleItem:
+    rule_id: str
     mapping_id: uuid.UUID
     endpoint_id: uuid.UUID
     endpoint_version_id: uuid.UUID
@@ -60,6 +61,8 @@ class EndpointRuleItem:
     message: str
     unit: str | None = None
     source_unit: str | None = None
+    when_path: str | None = None
+    when_equals: Any = None
     is_active: bool = True
 
 
@@ -111,6 +114,7 @@ class EndpointRuleService:
             for rule in parsed_rules:
                 items.append(
                     EndpointRuleItem(
+                        rule_id=rule.rule_id,
                         mapping_id=mapping.id,
                         endpoint_id=endpoint.id,
                         endpoint_version_id=active_version.id,
@@ -124,6 +128,8 @@ class EndpointRuleService:
                         message=rule.message,
                         unit=metric.unit,
                         source_unit=str(source_unit) if source_unit else None,
+                        when_path=rule.when_path,
+                        when_equals=rule.when_equals,
                         is_active=mapping.is_active and metric.is_active,
                     )
                 )
@@ -143,6 +149,8 @@ class EndpointRuleService:
         metric_key: str | None = None,
         unit: str | None = None,
         source_unit: str | None = None,
+        when_path: str | None = None,
+        when_equals: Any = None,
     ) -> EndpointRuleItem:
         clean_path = source_path.strip()
         if not clean_path:
@@ -192,13 +200,19 @@ class EndpointRuleService:
             else f"{endpoint.name} ({clean_path})"[:150]
         )
 
-        new_rule_entry = {
+        clean_when_path = when_path.strip() if when_path and when_path.strip() else None
+        clean_when_equals = when_equals if clean_when_path else None
+
+        new_rule_entry: dict[str, Any] = {
             "id": f"{resolved_metric_key}_{uuid.uuid4().hex[:6]}",
             "operator": clean_op,
             "threshold": threshold,
             "severity": clean_sev,
             "message": message.strip() or f"Rule triggered on {clean_path}",
         }
+        if clean_when_path:
+            new_rule_entry["when_path"] = clean_when_path
+            new_rule_entry["when_equals"] = clean_when_equals
 
         existing_metric = session.scalars(
             select(MetricDefinition).where(
@@ -285,6 +299,7 @@ class EndpointRuleService:
         session.commit()
 
         return EndpointRuleItem(
+            rule_id=new_rule_entry["id"],
             mapping_id=mapping.id,
             endpoint_id=endpoint.id,
             endpoint_version_id=active_version.id,
@@ -298,6 +313,8 @@ class EndpointRuleService:
             message=new_rule_entry["message"],
             unit=metric.unit,
             source_unit=clean_source_unit,
+            when_path=clean_when_path,
+            when_equals=clean_when_equals,
             is_active=True,
         )
 
@@ -351,6 +368,53 @@ class EndpointRuleService:
         return {"status": "deleted", "mapping_id": str(mapping_id), "source_path": source_path}
 
     @staticmethod
+    def delete_rule_by_id(
+        session: Session,
+        metric_key: str,
+        rule_id: str,
+    ) -> dict[str, str]:
+        """Remove a single rule entry by metric_key + rule_id (and deactivate metric if no rules remain)."""
+        metrics = session.scalars(
+            select(MetricDefinition).where(MetricDefinition.key == metric_key)
+        ).all()
+
+        removed = False
+        workspace_id: uuid.UUID | None = None
+        for metric in metrics:
+            meta = dict(metric.metadata_json or {})
+            rules_list = list(meta.get("rules", []))
+            filtered = [r for r in rules_list if str(r.get("id")) != rule_id]
+            if len(filtered) != len(rules_list):
+                removed = True
+                workspace_id = metric.workspace_id
+                meta["rules"] = filtered
+                metric.metadata_json = meta
+                if not filtered:
+                    metric.is_active = False
+                    mappings = session.scalars(
+                        select(APIFieldMapping).where(APIFieldMapping.metric_definition_id == metric.id)
+                    ).all()
+                    for mp in mappings:
+                        mp.is_active = False
+
+        if not removed:
+            raise ResourceNotFoundError(f"Rule '{rule_id}' on metric '{metric_key}' not found.")
+
+        session.add(
+            AuditEvent(
+                id=uuid.uuid4(),
+                workspace_id=workspace_id,
+                actor_type="user",
+                event_category="safety_rules",
+                severity="WARNING",
+                action="delete_safety_rule",
+                details={"metric_key": metric_key, "rule_id": rule_id},
+            )
+        )
+        session.commit()
+        return {"status": "deleted", "metric_key": metric_key, "rule_id": rule_id}
+
+    @staticmethod
     def test_endpoint_rule(
         *,
         sample_payload: Any,
@@ -361,8 +425,10 @@ class EndpointRuleService:
         message: str = "Rule condition triggered.",
         unit: str | None = None,
         source_unit: str | None = None,
+        when_path: str | None = None,
+        when_equals: Any = None,
     ) -> EndpointRuleTestResult:
-        """Dry-run extraction, unit conversion, and rule evaluation against an arbitrary sample payload."""
+        """Dry-run extraction, optional when-filter, unit conversion, and rule evaluation."""
         clean_path = source_path.strip()
         if not clean_path:
             return EndpointRuleTestResult(
@@ -373,6 +439,31 @@ class EndpointRuleService:
                 severity=severity,
                 error="source_path is empty.",
             )
+
+        data_layer = sample_payload.get("data") if isinstance(sample_payload, dict) else None
+
+        # Check optional when_path == when_equals filter first
+        clean_when_path = when_path.strip() if when_path and when_path.strip() else None
+        if clean_when_path:
+            when_obs = extract_value_by_path(sample_payload, clean_when_path)
+            if when_obs is None and isinstance(data_layer, (dict, list)) and not clean_when_path.startswith("data."):
+                when_obs = extract_value_by_path(data_layer, clean_when_path)
+            matched = (
+                when_obs is not None
+                and (
+                    (isinstance(when_obs, str) and isinstance(when_equals, str) and when_obs.strip().lower() == when_equals.strip().lower())
+                    or when_obs == when_equals
+                )
+            )
+            if not matched:
+                return EndpointRuleTestResult(
+                    extracted_raw_value=when_obs,
+                    evaluated_value=when_obs,
+                    unit=unit,
+                    triggered=False,
+                    severity=severity,
+                    message=f"Skipped: filter '{clean_when_path} == {when_equals}' did not match observed '{when_obs}'.",
+                )
 
         raw_val = extract_value_by_path(sample_payload, clean_path)
         if raw_val is None and isinstance(sample_payload, dict) and isinstance(sample_payload.get("data"), (dict, list)):

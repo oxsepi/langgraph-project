@@ -9,6 +9,7 @@ from langgraph_project.processing.field_mapping import (
     FieldMappingError,
     FieldMappingService,
     MappedMetricValue,
+    extract_value_by_path,
 )
 from langgraph_project.processing.rule_engine import (
     RuleDefinition,
@@ -29,9 +30,27 @@ class DataGuardPipeline:
     """Modular processing pipeline: FieldMappingService -> UnitConverter -> RuleEvaluator.
 
     Supports both:
-    1. Dynamic endpoint-scoped mappings (arbitrary nested JSON paths + optional unit conversion).
+    1. Dynamic endpoint-scoped mappings (arbitrary nested JSON paths + optional unit conversion + when-filters).
     2. Workspace-level flat/data fallback rules for backward compatibility when no mapping exists.
     """
+
+    @staticmethod
+    def _matches_when_filter(
+        payload: dict[str, Any],
+        data_layer: Any,
+        rule: RuleDefinition,
+    ) -> bool:
+        """Check whether an optional conditional scope filter (when_path == when_equals) matches the payload."""
+        if not rule.when_path:
+            return True
+        observed = extract_value_by_path(payload, rule.when_path)
+        if observed is None and isinstance(data_layer, (dict, list)) and not rule.when_path.startswith("data."):
+            observed = extract_value_by_path(data_layer, rule.when_path)
+        if observed is None:
+            return False
+        if isinstance(observed, str) and isinstance(rule.when_equals, str):
+            return observed.strip().lower() == rule.when_equals.strip().lower()
+        return observed == rule.when_equals
 
     @staticmethod
     def evaluate_payload(
@@ -92,8 +111,15 @@ class DataGuardPipeline:
                 if not metric_rules:
                     continue
 
+                applicable_rules = [
+                    r for r in metric_rules
+                    if DataGuardPipeline._matches_when_filter(payload, data_layer, r)
+                ]
+                if not applicable_rules:
+                    continue
+
                 try:
-                    eval_res = RuleEvaluator.evaluate(item.metric_key, item.extracted_value, metric_rules)
+                    eval_res = RuleEvaluator.evaluate(item.metric_key, item.extracted_value, applicable_rules)
                 except RuleEvaluationError:
                     continue
 
