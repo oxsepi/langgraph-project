@@ -302,3 +302,33 @@ class EndpointRuleTestResponse(BaseModel):
     message: str | None = None
     error: str | None = None
 
+
+class EndpointParameterItemResponse(BaseModel):
+    """Parameter schema for an endpoint's active version."""
+    name: str
+    location: str
+    data_type: str
+    is_required: bool
+    default_value: Any = None
+    description: str | None = None
+
+
+class DiscoveredPathItem(BaseModel):
+    """Single leaf JSON path discovered from a live endpoint response."""
+    path: str
+    value_type: str
+    sample_value: Any = None
+
+
+class EndpointDiscoverPathsRequest(BaseModel):
+    """Parameters sent in a live probe request to discover response JSON paths."""
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    json_body: dict[str, Any] | None = None
+
+
+class EndpointDiscoverPathsResponse(BaseModel):
+    """Response from live endpoint probe containing raw sample payload and extracted JSON paths."""
+    sample_payload: Any = None
+    paths: list[DiscoveredPathItem] = Field(default_factory=list)
+    error: str | None = None
+

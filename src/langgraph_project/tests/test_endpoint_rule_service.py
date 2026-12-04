@@ -30,6 +30,7 @@ from langgraph_project.database.models.api_source import APISource
 from langgraph_project.database.models.audit_event import AuditEvent
 from langgraph_project.database.models.metric_definition import MetricDefinition
 from langgraph_project.graph.builder import build_agent_graph
+from langgraph_project.processing.field_mapping import extract_json_paths
 from langgraph_project.processing.guard_pipeline import DataGuardPipeline
 from langgraph_project.tests.test_agent_graph import ScriptedChatModel
 
@@ -306,3 +307,58 @@ def test_endpoint_rules_routes_registered_in_openapi_and_dry_run():
     )
     assert resp.triggered is True
     assert resp.evaluated_value == 75000
+
+
+def test_extract_json_paths_and_discover_endpoint_paths():
+    sample = {
+        "current_weather": {"temperature": 18.4, "windspeed": 12.1},
+        "results": [{"city": "Ilam", "lat": 33.63}],
+    }
+    paths = extract_json_paths(sample)
+    path_map = {p.path: (p.value_type, p.sample_value) for p in paths}
+    assert path_map["current_weather.temperature"] == ("number", 18.4)
+    assert path_map["results[0].city"] == ("string", "Ilam")
+    assert path_map["results[0].lat"] == ("number", 33.63)
+
+    schema = app.openapi()
+    assert "/api/endpoints/{endpoint_id}/parameters" in schema["paths"]
+    assert "/api/endpoints/{endpoint_id}/discover-paths" in schema["paths"]
+
+    workspace_id = uuid.uuid4()
+    source_id = uuid.uuid4()
+    endpoint_id = uuid.uuid4()
+    ep = APIEndpoint(
+        id=endpoint_id,
+        api_source_id=source_id,
+        operation_key="get_live_weather",
+        name="Live Weather",
+        description="Weather",
+    )
+    src = APISource(
+        id=source_id,
+        workspace_id=workspace_id,
+        name="Open-Meteo",
+        base_url="https://api.open-meteo.com",
+        status="active",
+        created_by=uuid.uuid4(),
+    )
+    mock_session = MagicMock()
+    mock_session.scalars.return_value.first.side_effect = [ep, src]
+
+    mock_exec = MagicMock(spec=APIExecutionService)
+    mock_exec.execute.return_value = APIExecutionResult(
+        execution_id=uuid.uuid4(),
+        status="succeeded",
+        data=sample,
+        http_status=200,
+    )
+
+    data, discovered, err = EndpointRuleService.discover_endpoint_paths(
+        session=mock_session,
+        endpoint_id=endpoint_id,
+        execution_service=mock_exec,
+        parameters={"latitude": 33.63, "longitude": 46.42},
+    )
+    assert err is None
+    assert data == sample
+    assert any(p.path == "current_weather.temperature" for p in discovered)

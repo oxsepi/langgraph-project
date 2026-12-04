@@ -29,7 +29,77 @@ class MappedMetricValue:
     source_path: str
 
 
+@dataclass(frozen=True, slots=True)
+class DiscoveredJSONPath:
+    """A single leaf path discovered recursively from an arbitrary JSON payload."""
+    path: str
+    value_type: str
+    sample_value: Any
+
+
 _ARRAY_INDEX_REGEX = re.compile(r"^([a-zA-Z0-9_-]+)\[(\d+)\]$")
+
+
+def extract_json_paths(
+    payload: Any,
+    *,
+    max_paths: int = 100,
+    max_depth: int = 6,
+) -> list[DiscoveredJSONPath]:
+    """Recursively discover dot/bracket JSON paths from any dict or list payload."""
+    discovered: list[DiscoveredJSONPath] = []
+
+    def _infer_type(val: Any) -> str:
+        if isinstance(val, bool):
+            return "boolean"
+        if isinstance(val, int):
+            return "integer"
+        if isinstance(val, float):
+            return "number"
+        if isinstance(val, str):
+            return "string"
+        if val is None:
+            return "null"
+        return type(val).__name__
+
+    def _walk(node: Any, prefix: str, depth: int) -> None:
+        if len(discovered) >= max_paths or depth > max_depth:
+            return
+        if isinstance(node, dict):
+            for key, val in node.items():
+                if len(discovered) >= max_paths:
+                    return
+                key_str = str(key)
+                next_path = f"{prefix}.{key_str}" if prefix else key_str
+                if isinstance(val, (dict, list)):
+                    _walk(val, next_path, depth + 1)
+                else:
+                    discovered.append(
+                        DiscoveredJSONPath(
+                            path=next_path,
+                            value_type=_infer_type(val),
+                            sample_value=val,
+                        )
+                    )
+        elif isinstance(node, list):
+            if not node:
+                return
+            # Inspect first item for array-of-objects/scalars so paths stay concise (e.g. results[0].temp)
+            first = node[0]
+            next_path = f"{prefix}[0]" if prefix else "[0]"
+            if isinstance(first, (dict, list)):
+                _walk(first, next_path, depth + 1)
+            else:
+                discovered.append(
+                    DiscoveredJSONPath(
+                        path=next_path,
+                        value_type=_infer_type(first),
+                        sample_value=first,
+                    )
+                )
+
+    _walk(payload, "", 0)
+    return discovered
 
 
 def extract_value_by_path(payload: Any, path: str) -> Any:

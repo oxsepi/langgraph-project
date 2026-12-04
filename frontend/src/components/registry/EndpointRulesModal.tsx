@@ -8,18 +8,23 @@ import {
   Loader2,
   AlertCircle,
   CheckCircle2,
+  Radar,
 } from "lucide-react";
 import {
   EndpointItem,
   EndpointRuleItem,
   CreateEndpointRulePayload,
   TestEndpointRuleResponse,
+  EndpointParameterItem,
+  DiscoveredPathItem,
 } from "../../types/workspace";
 import {
   fetchEndpointRules,
   createEndpointRule,
   deleteEndpointRule,
   testEndpointRule,
+  fetchEndpointParameters,
+  discoverEndpointPaths,
 } from "../../api/client";
 
 interface EndpointRulesModalProps {
@@ -55,13 +60,31 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestEndpointRuleResponse | null>(null);
 
+  // Live Path Discovery state
+  const [endpointParams, setEndpointParams] = useState<EndpointParameterItem[]>([]);
+  const [probeParamValues, setProbeParamValues] = useState<Record<string, string>>({});
+  const [discoveredPaths, setDiscoveredPaths] = useState<DiscoveredPathItem[]>([]);
+  const [isDiscovering, setIsDiscovering] = useState(false);
+  const [discoverError, setDiscoverError] = useState<string | null>(null);
+
   const loadRules = useCallback(async () => {
     if (!endpoint) return;
     setIsLoading(true);
     setError(null);
     try {
-      const data = await fetchEndpointRules(endpoint.id);
-      setRules(data);
+      const [rulesData, paramsData] = await Promise.all([
+        fetchEndpointRules(endpoint.id),
+        fetchEndpointParameters(endpoint.id).catch(() => []),
+      ]);
+      setRules(rulesData);
+      setEndpointParams(paramsData);
+      const defaults: Record<string, string> = {};
+      for (const p of paramsData) {
+        if (p.default_value !== undefined && p.default_value !== null) {
+          defaults[p.name] = String(p.default_value);
+        }
+      }
+      setProbeParamValues(defaults);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load endpoint rules.");
     } finally {
@@ -73,10 +96,46 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
     if (isOpen && endpoint) {
       loadRules();
       setTestResult(null);
+      setDiscoveredPaths([]);
+      setDiscoverError(null);
     }
   }, [isOpen, endpoint, loadRules]);
 
   if (!isOpen || !endpoint) return null;
+
+  const handleDiscoverPaths = async () => {
+    setDiscoverError(null);
+    setIsDiscovering(true);
+    try {
+      const typedParams: Record<string, unknown> = {};
+      for (const p of endpointParams) {
+        const raw = probeParamValues[p.name];
+        if (raw === undefined || raw.trim() === "") continue;
+        if (p.data_type === "integer") {
+          typedParams[p.name] = parseInt(raw, 10);
+        } else if (p.data_type === "number") {
+          typedParams[p.name] = Number(raw);
+        } else if (p.data_type === "boolean") {
+          typedParams[p.name] = raw.trim().toLowerCase() === "true";
+        } else {
+          typedParams[p.name] = raw.trim();
+        }
+      }
+
+      const res = await discoverEndpointPaths(endpoint.id, typedParams);
+      if (res.error) {
+        setDiscoverError(res.error);
+      }
+      if (res.sample_payload !== undefined && res.sample_payload !== null) {
+        setSampleJsonText(JSON.stringify(res.sample_payload, null, 2));
+      }
+      setDiscoveredPaths(res.paths || []);
+    } catch (err: unknown) {
+      setDiscoverError(err instanceof Error ? err.message : "Failed to probe endpoint.");
+    } finally {
+      setIsDiscovering(false);
+    }
+  };
 
   const parseThresholdValue = (): unknown => {
     const parseScalar = (raw: string): unknown => {
@@ -271,6 +330,85 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
                     </button>
                   </div>
                 ))}
+              </div>
+            )}
+          </div>
+
+          {/* Live Path Discovery Box */}
+          <div className="p-4 rounded-xl bg-surface-card/30 border border-cyan-500/30 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-[11px] font-bold text-cyan-300 uppercase tracking-wider flex items-center space-x-1.5">
+                <Radar className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Auto-Discover JSON Paths (Live Probe)</span>
+              </h4>
+              <button
+                type="button"
+                onClick={handleDiscoverPaths}
+                disabled={isDiscovering}
+                className="tactile-btn px-3 py-1.5 rounded-lg text-[11px] font-bold text-cyan-200 bg-cyan-500/15 border border-cyan-500/40 hover:text-white flex items-center space-x-1.5"
+              >
+                {isDiscovering ? <Loader2 className="w-3 h-3 animate-spin" /> : <Radar className="w-3 h-3" />}
+                <span>Fetch &amp; Discover Paths</span>
+              </button>
+            </div>
+
+            {endpointParams.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {endpointParams.map((p) => (
+                  <div key={p.name}>
+                    <label className="block text-[10px] text-gray-400 mb-0.5">
+                      {p.name} ({p.data_type}){p.is_required ? " *" : ""}
+                    </label>
+                    <input
+                      type="text"
+                      value={probeParamValues[p.name] ?? ""}
+                      onChange={(e) =>
+                        setProbeParamValues((prev) => ({ ...prev, [p.name]: e.target.value }))
+                      }
+                      placeholder={p.description || `Sample ${p.name}`}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {discoverError && (
+              <div className="p-2 rounded bg-red-950/30 border border-red-500/40 text-[11px] text-red-300">
+                {discoverError}
+              </div>
+            )}
+
+            {discoveredPaths.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[10px] text-gray-400">
+                  Click any discovered path to fill Response JSON Path ({discoveredPaths.length} fields found):
+                </p>
+                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-1">
+                  {discoveredPaths.map((dp) => {
+                    const isNumeric = dp.value_type === "number" || dp.value_type === "integer";
+                    const isSelected = sourcePath === dp.path;
+                    return (
+                      <button
+                        key={dp.path}
+                        type="button"
+                        onClick={() => setSourcePath(dp.path)}
+                        className={`px-2 py-1 rounded-md text-[10px] border transition-colors text-left ${
+                          isSelected
+                            ? "bg-brand-500/30 border-brand-400 text-white"
+                            : isNumeric
+                            ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:border-emerald-400"
+                            : "bg-surface-base border-surface-border text-gray-300 hover:border-gray-500"
+                        }`}
+                      >
+                        <span className="font-bold">{dp.path}</span>
+                        <span className="text-gray-400 ml-1">
+                          = {String(dp.sample_value).slice(0, 24)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>

@@ -14,6 +14,8 @@ import {
   CreateEndpointRulePayload,
   TestEndpointRulePayload,
   TestEndpointRuleResponse,
+  EndpointParameterItem,
+  EndpointDiscoverPathsResponse,
 } from "../types/workspace";
 import { SafetyRule, AuditEventItem, AgentRunItem } from "../types/rules";
 import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
@@ -250,6 +252,26 @@ export async function testEndpointRule(
     body: JSON.stringify(payload),
   });
   return handleResponse<TestEndpointRuleResponse>(res);
+}
+
+export async function fetchEndpointParameters(
+  endpointId: string
+): Promise<EndpointParameterItem[]> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/parameters`);
+  return handleResponse<EndpointParameterItem[]>(res);
+}
+
+export async function discoverEndpointPaths(
+  endpointId: string,
+  parameters: Record<string, unknown> = {},
+  jsonBody?: Record<string, unknown>
+): Promise<EndpointDiscoverPathsResponse> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/discover-paths`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ parameters, json_body: jsonBody }),
+  });
+  return handleResponse<EndpointDiscoverPathsResponse>(res);
 }
 
 

@@ -11,13 +11,17 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from langgraph_project.api.routes.agent import get_db_session, get_safety_rules
+from langgraph_project.api.routes.agent import get_db_session, get_execution_service, get_safety_rules
 from langgraph_project.api.schemas import (
     APISourceItemResponse,
     AgentRunItemResponse,
     AuditEventItemResponse,
     CreateAPISourceRequest,
     CreateEndpointRequest,
+    DiscoveredPathItem,
+    EndpointDiscoverPathsRequest,
+    EndpointDiscoverPathsResponse,
+    EndpointParameterItemResponse,
     EndpointRuleCreateRequest,
     EndpointRuleItemResponse,
     EndpointRuleTestRequest,
@@ -33,6 +37,7 @@ from langgraph_project.api.schemas import (
     WorkspaceItemResponse,
     UpdateWorkspaceRequest,
 )
+from langgraph_project.application.api_execution_service import APIExecutionService
 from langgraph_project.application.endpoint_rule_service import (
     EndpointRuleError,
     EndpointRuleService,
@@ -1198,5 +1203,68 @@ def test_endpoint_rule(
         severity=res.severity,
         message=res.message,
         error=res.error,
+    )
+
+
+@router.get(
+    "/endpoints/{endpoint_id}/parameters",
+    response_model=list[EndpointParameterItemResponse],
+)
+def list_endpoint_parameters(
+    endpoint_id: uuid.UUID,
+    session: Session = Depends(get_db_session),
+) -> list[EndpointParameterItemResponse]:
+    """List active version parameters for an endpoint."""
+    try:
+        params = EndpointRuleService.list_endpoint_parameters(session, endpoint_id)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return [
+        EndpointParameterItemResponse(
+            name=p.name,
+            location=p.location,
+            data_type=p.data_type,
+            is_required=p.is_required,
+            default_value=p.default_value,
+            description=p.description,
+        )
+        for p in params
+    ]
+
+
+@router.post(
+    "/endpoints/{endpoint_id}/discover-paths",
+    response_model=EndpointDiscoverPathsResponse,
+)
+def discover_endpoint_paths(
+    endpoint_id: uuid.UUID,
+    payload: EndpointDiscoverPathsRequest,
+    session: Session = Depends(get_db_session),
+    execution_service: APIExecutionService = Depends(get_execution_service),
+) -> EndpointDiscoverPathsResponse:
+    """Execute a live probe call against an endpoint and return all discoverable JSON paths."""
+    try:
+        sample_payload, paths, err = EndpointRuleService.discover_endpoint_paths(
+            session=session,
+            endpoint_id=endpoint_id,
+            execution_service=execution_service,
+            parameters=payload.parameters,
+            json_body=payload.json_body,
+        )
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return EndpointDiscoverPathsResponse(
+        sample_payload=sample_payload,
+        paths=[
+            DiscoveredPathItem(
+                path=p.path,
+                value_type=p.value_type,
+                sample_value=p.sample_value,
+            )
+            for p in paths
+        ],
+        error=err,
     )
 

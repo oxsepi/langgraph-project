@@ -209,6 +209,27 @@ export interface TestEndpointRuleResponse {
   error?: string | null;
 }
 
+export interface EndpointParameterItem {
+  name: string;
+  location: string;
+  data_type: string;
+  is_required: boolean;
+  default_value?: unknown;
+  description?: string | null;
+}
+
+export interface DiscoveredPathItem {
+  path: string;
+  value_type: string;
+  sample_value: unknown;
+}
+
+export interface EndpointDiscoverPathsResponse {
+  sample_payload: unknown;
+  paths: DiscoveredPathItem[];
+  error?: string | null;
+}
+
 
 export interface HealthStatus {
   status: "healthy" | "degraded" | "unhealthy";

@@ -8,11 +8,14 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from langgraph_project.application.api_execution_service import APIExecutionService
 from langgraph_project.application.exceptions import (
     ApplicationServiceError,
+    ParameterValidationError,
+    ResourceNotActiveError,
     ResourceNotFoundError,
 )
-from langgraph_project.database.models.api_endpoint import APIEndpoint
+from langgraph_project.database.models.api_endpoint import APIEndpoint, APIParameter
 from langgraph_project.database.models.api_field_mapping import APIFieldMapping
 from langgraph_project.database.models.api_source import APISource
 from langgraph_project.database.models.audit_event import AuditEvent
@@ -20,8 +23,10 @@ from langgraph_project.database.models.metric_definition import MetricDefinition
 from langgraph_project.database.repositories.endpoint_repository import EndpointRepository
 from langgraph_project.database.repositories.field_mapping_repository import FieldMappingRepository
 from langgraph_project.processing.field_mapping import (
+    DiscoveredJSONPath,
     FieldMappingError,
     apply_transformation,
+    extract_json_paths,
     extract_value_by_path,
 )
 from langgraph_project.processing.rule_engine import (
@@ -429,3 +434,54 @@ class EndpointRuleService:
             severity=sev,
             message=res.alerts[0].message if res.alerts else None,
         )
+
+    @staticmethod
+    def list_endpoint_parameters(
+        session: Session,
+        endpoint_id: uuid.UUID,
+    ) -> list[APIParameter]:
+        """Return active version parameters for an endpoint so UI can prompt for live probe values."""
+        endpoint = session.scalars(select(APIEndpoint).where(APIEndpoint.id == endpoint_id)).first()
+        if not endpoint:
+            raise ResourceNotFoundError(f"Endpoint '{endpoint_id}' not found.")
+
+        ep_repo = EndpointRepository(session)
+        active_version = ep_repo.get_active_version(endpoint.id)
+        if not active_version:
+            return []
+        return list(ep_repo.list_parameters(active_version.id))
+
+    @staticmethod
+    def discover_endpoint_paths(
+        session: Session,
+        endpoint_id: uuid.UUID,
+        execution_service: APIExecutionService,
+        *,
+        parameters: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+    ) -> tuple[Any, list[DiscoveredJSONPath], str | None]:
+        """Execute a live probe call against an endpoint and extract all discoverable JSON leaf paths."""
+        endpoint = session.scalars(select(APIEndpoint).where(APIEndpoint.id == endpoint_id)).first()
+        if not endpoint:
+            raise ResourceNotFoundError(f"Endpoint '{endpoint_id}' not found.")
+
+        source = session.scalars(select(APISource).where(APISource.id == endpoint.api_source_id)).first()
+        if not source:
+            raise ResourceNotFoundError(f"Parent API source for endpoint '{endpoint_id}' not found.")
+
+        try:
+            result = execution_service.execute(
+                workspace_id=source.workspace_id,
+                endpoint_id=endpoint.id,
+                parameters=parameters or {},
+                json_body=json_body,
+            )
+        except (ParameterValidationError, ResourceNotActiveError, ApplicationServiceError) as exc:
+            return None, [], str(exc)
+
+        if result.status != "succeeded":
+            err = result.error_message or f"Probe failed with status '{result.status}'."
+            return result.data, [], err
+
+        paths = extract_json_paths(result.data)
+        return result.data, paths, None
