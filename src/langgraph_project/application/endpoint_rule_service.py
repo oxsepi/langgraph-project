@@ -63,6 +63,9 @@ class EndpointRuleItem:
     source_unit: str | None = None
     when_path: str | None = None
     when_equals: Any = None
+    monitor_interval_seconds: int | None = None
+    monitor_parameters: dict[str, Any] | None = None
+    monitor_enabled: bool = False
     is_active: bool = True
 
 
@@ -130,6 +133,9 @@ class EndpointRuleService:
                         source_unit=str(source_unit) if source_unit else None,
                         when_path=rule.when_path,
                         when_equals=rule.when_equals,
+                        monitor_interval_seconds=rule.monitor_interval_seconds,
+                        monitor_parameters=rule.monitor_parameters,
+                        monitor_enabled=rule.monitor_enabled,
                         is_active=mapping.is_active and metric.is_active,
                     )
                 )
@@ -151,6 +157,9 @@ class EndpointRuleService:
         source_unit: str | None = None,
         when_path: str | None = None,
         when_equals: Any = None,
+        monitor_interval_seconds: int | None = None,
+        monitor_parameters: dict[str, Any] | None = None,
+        monitor_enabled: bool | None = None,
     ) -> EndpointRuleItem:
         clean_path = source_path.strip()
         if not clean_path:
@@ -202,6 +211,17 @@ class EndpointRuleService:
 
         clean_when_path = when_path.strip() if when_path and when_path.strip() else None
         clean_when_equals = when_equals if clean_when_path else None
+        clean_interval = (
+            max(10, int(monitor_interval_seconds))
+            if monitor_interval_seconds is not None and int(monitor_interval_seconds) > 0
+            else None
+        )
+        clean_monitor_params = dict(monitor_parameters) if isinstance(monitor_parameters, dict) and monitor_parameters else None
+        clean_monitor_enabled = (
+            bool(monitor_enabled)
+            if monitor_enabled is not None
+            else (clean_interval is not None)
+        )
 
         new_rule_entry: dict[str, Any] = {
             "id": f"{resolved_metric_key}_{uuid.uuid4().hex[:6]}",
@@ -213,6 +233,11 @@ class EndpointRuleService:
         if clean_when_path:
             new_rule_entry["when_path"] = clean_when_path
             new_rule_entry["when_equals"] = clean_when_equals
+        if clean_interval is not None:
+            new_rule_entry["monitor_interval_seconds"] = clean_interval
+            new_rule_entry["monitor_enabled"] = clean_monitor_enabled
+            if clean_monitor_params:
+                new_rule_entry["monitor_parameters"] = clean_monitor_params
 
         existing_metric = session.scalars(
             select(MetricDefinition).where(
@@ -315,6 +340,9 @@ class EndpointRuleService:
             source_unit=clean_source_unit,
             when_path=clean_when_path,
             when_equals=clean_when_equals,
+            monitor_interval_seconds=clean_interval,
+            monitor_parameters=clean_monitor_params,
+            monitor_enabled=clean_monitor_enabled,
             is_active=True,
         )
 

@@ -23,6 +23,9 @@ class RuleDefinition:
     message: str = "Metric threshold condition triggered."
     when_path: str | None = None
     when_equals: Any = None
+    monitor_interval_seconds: int | None = None
+    monitor_parameters: dict[str, Any] | None = None
+    monitor_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +166,11 @@ class RuleEvaluator:
 
             when_path = str(item.get("when_path")).strip() if item.get("when_path") else None
             when_equals = item.get("when_equals") if when_path else None
+            raw_interval = item.get("monitor_interval_seconds")
+            monitor_interval = int(raw_interval) if isinstance(raw_interval, (int, float)) and int(raw_interval) > 0 else None
+            raw_params = item.get("monitor_parameters")
+            monitor_params = dict(raw_params) if isinstance(raw_params, dict) else None
+            monitor_enabled = bool(item.get("monitor_enabled", monitor_interval is not None))
 
             rules.append(
                 RuleDefinition(
@@ -173,6 +181,9 @@ class RuleEvaluator:
                     message=message,
                     when_path=when_path,
                     when_equals=when_equals,
+                    monitor_interval_seconds=monitor_interval,
+                    monitor_parameters=monitor_params,
+                    monitor_enabled=monitor_enabled,
                 )
             )
 
