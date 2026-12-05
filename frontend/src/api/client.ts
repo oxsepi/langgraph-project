@@ -226,6 +226,31 @@ export async function importOpenAPISource(
   return handleResponse<APISourceItem>(res);
 }
 
+export async function previewOpenAPIURLImport(
+  workspaceId: string,
+  url: string
+): Promise<OpenAPIPreviewResponse> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/sources/import/preview-url`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  return handleResponse<OpenAPIPreviewResponse>(res);
+}
+
+export async function importOpenAPIURLSource(
+  workspaceId: string,
+  url: string,
+  options: ImportOpenAPISourceOptions = {}
+): Promise<APISourceItem> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/sources/import-url`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url, ...options }),
+  });
+  return handleResponse<APISourceItem>(res);
+}
+
 export async function fetchEndpointRules(endpointId: string): Promise<EndpointRuleItem[]> {
   const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/rules`);
   return handleResponse<EndpointRuleItem[]>(res);

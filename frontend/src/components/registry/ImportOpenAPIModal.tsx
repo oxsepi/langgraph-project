@@ -10,6 +10,7 @@ import {
   Key,
   CheckSquare,
   Square,
+  Globe,
 } from "lucide-react";
 import {
   OpenAPIPreviewResponse,
@@ -22,6 +23,8 @@ interface ImportOpenAPIModalProps {
   workspaceName: string;
   onPreview: (file: File) => Promise<OpenAPIPreviewResponse>;
   onImport: (file: File, options: ImportOpenAPISourceOptions) => Promise<void>;
+  onPreviewUrl?: (url: string) => Promise<OpenAPIPreviewResponse>;
+  onImportUrl?: (url: string, options: ImportOpenAPISourceOptions) => Promise<void>;
 }
 
 export const ImportOpenAPIModal: React.FC<ImportOpenAPIModalProps> = ({
@@ -30,8 +33,12 @@ export const ImportOpenAPIModal: React.FC<ImportOpenAPIModalProps> = ({
   workspaceName,
   onPreview,
   onImport,
+  onPreviewUrl,
+  onImportUrl,
 }) => {
+  const [mode, setMode] = useState<"file" | "url">("file");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [specUrl, setSpecUrl] = useState("");
   const [preview, setPreview] = useState<OpenAPIPreviewResponse | null>(null);
   const [sourceName, setSourceName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
@@ -46,6 +53,7 @@ export const ImportOpenAPIModal: React.FC<ImportOpenAPIModalProps> = ({
 
   const resetState = () => {
     setSelectedFile(null);
+    setSpecUrl("");
     setPreview(null);
     setSourceName("");
     setBaseUrl("");
@@ -53,6 +61,18 @@ export const ImportOpenAPIModal: React.FC<ImportOpenAPIModalProps> = ({
     setSecretValue("");
     setSelectedKeys({});
     setError(null);
+  };
+
+  const applyPreviewResult = (res: OpenAPIPreviewResponse) => {
+    setPreview(res);
+    setSourceName(res.source_name);
+    setBaseUrl(res.base_url);
+    setAuthType(res.auth.auth_type || "none");
+    const map: Record<string, boolean> = {};
+    for (const ep of res.endpoints) {
+      map[ep.operation_key] = true;
+    }
+    setSelectedKeys(map);
   };
 
   const handleClose = () => {
@@ -69,18 +89,25 @@ export const ImportOpenAPIModal: React.FC<ImportOpenAPIModalProps> = ({
     setIsParsing(true);
     try {
       const res = await onPreview(file);
-      setPreview(res);
-      setSourceName(res.source_name);
-      setBaseUrl(res.base_url);
-      setAuthType(res.auth.auth_type || "none");
-      const map: Record<string, boolean> = {};
-      for (const ep of res.endpoints) {
-        map[ep.operation_key] = true;
-      }
-      setSelectedKeys(map);
+      applyPreviewResult(res);
     } catch (err: unknown) {
       setPreview(null);
       setError(err instanceof Error ? err.message : "Failed to parse specification file.");
+    } finally {
+      setIsParsing(false);
+    }
+  };
+
+  const handleFetchUrl = async () => {
+    if (!onPreviewUrl || !specUrl.trim()) return;
+    setError(null);
+    setIsParsing(true);
+    try {
+      const res = await onPreviewUrl(specUrl.trim());
+      applyPreviewResult(res);
+    } catch (err: unknown) {
+      setPreview(null);
+      setError(err instanceof Error ? err.message : "Failed to fetch specification from URL.");
     } finally {
       setIsParsing(false);
     }
@@ -105,7 +132,9 @@ export const ImportOpenAPIModal: React.FC<ImportOpenAPIModalProps> = ({
 
   const handleImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFile || !preview) return;
+    if (!preview) return;
+    if (mode === "file" && !selectedFile) return;
+    if (mode === "url" && (!specUrl.trim() || !onImportUrl)) return;
     if (!sourceName.trim() || !baseUrl.trim()) {
       setError("Source Name and Base URL are required.");
       return;
@@ -117,18 +146,23 @@ export const ImportOpenAPIModal: React.FC<ImportOpenAPIModalProps> = ({
 
     setError(null);
     setIsImporting(true);
+    const options: ImportOpenAPISourceOptions = {
+      source_name: sourceName.trim(),
+      base_url: baseUrl.trim(),
+      selected_operation_keys: chosenKeys,
+      auth_type: authType,
+      header_name: preview.auth.header_name,
+      param_name: preview.auth.param_name,
+      placement: preview.auth.placement,
+      secret_ref: preview.auth.secret_ref || undefined,
+      secret_value: secretValue.trim() || undefined,
+    };
     try {
-      await onImport(selectedFile, {
-        source_name: sourceName.trim(),
-        base_url: baseUrl.trim(),
-        selected_operation_keys: chosenKeys,
-        auth_type: authType,
-        header_name: preview.auth.header_name,
-        param_name: preview.auth.param_name,
-        placement: preview.auth.placement,
-        secret_ref: preview.auth.secret_ref || undefined,
-        secret_value: secretValue.trim() || undefined,
-      });
+      if (mode === "url" && onImportUrl) {
+        await onImportUrl(specUrl.trim(), options);
+      } else if (selectedFile) {
+        await onImport(selectedFile, options);
+      }
       handleClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Import failed.");
@@ -148,10 +182,10 @@ export const ImportOpenAPIModal: React.FC<ImportOpenAPIModalProps> = ({
             </div>
             <div>
               <h3 className="text-sm font-bold text-white font-mono uppercase tracking-wider">
-                Import API from File (OpenAPI / Swagger)
+                Import API (OpenAPI / Swagger / Postman)
               </h3>
               <p className="text-[11px] font-mono text-gray-400">
-                Workspace: <span className="text-brand-300">{workspaceName}</span> · JSON or YAML
+                Workspace: <span className="text-brand-300">{workspaceName}</span> · JSON, YAML, or Remote URL
               </p>
             </div>
           </div>
@@ -173,31 +207,89 @@ export const ImportOpenAPIModal: React.FC<ImportOpenAPIModalProps> = ({
             </div>
           )}
 
-          {/* File Dropzone */}
-          <label className="tactile-concave border border-dashed border-surface-border hover:border-brand-500/50 rounded-xl p-5 flex flex-col items-center justify-center cursor-pointer transition-colors text-center">
-            {isParsing ? (
-              <div className="flex items-center space-x-2 text-brand-300 font-mono text-xs">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Parsing specification...</span>
-              </div>
-            ) : (
-              <>
-                <Upload className="w-6 h-6 text-brand-400 mb-2" />
-                <span className="text-xs font-mono text-gray-200 font-semibold">
-                  {selectedFile ? selectedFile.name : "Choose OpenAPI 3.x / Swagger 2.0 (.json, .yaml, .yml)"}
-                </span>
-                <span className="text-[11px] font-mono text-gray-500 mt-1">
-                  Dry-run preview runs automatically before saving
-                </span>
-              </>
+          {/* Mode Switcher: File Upload vs Remote URL */}
+          <div className="flex items-center space-x-2 font-mono text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setMode("file");
+                setPreview(null);
+                setError(null);
+              }}
+              className={`px-3 py-1.5 rounded-lg border flex items-center space-x-1.5 cursor-pointer ${
+                mode === "file"
+                  ? "bg-brand-500/20 border-brand-500/50 text-white font-bold"
+                  : "bg-surface-base border-surface-border text-gray-400 hover:text-white"
+              }`}
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Upload File</span>
+            </button>
+            {onPreviewUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("url");
+                  setPreview(null);
+                  setError(null);
+                }}
+                className={`px-3 py-1.5 rounded-lg border flex items-center space-x-1.5 cursor-pointer ${
+                  mode === "url"
+                    ? "bg-brand-500/20 border-brand-500/50 text-white font-bold"
+                    : "bg-surface-base border-surface-border text-gray-400 hover:text-white"
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>Import from URL</span>
+              </button>
             )}
-            <input
-              type="file"
-              accept=".json,.yaml,.yml"
-              onChange={handleFileChange}
-              className="hidden"
-            />
-          </label>
+          </div>
+
+          {mode === "file" ? (
+            <label className="tactile-concave border border-dashed border-surface-border hover:border-brand-500/50 rounded-xl p-5 flex flex-col items-center justify-center cursor-pointer transition-colors text-center">
+              {isParsing ? (
+                <div className="flex items-center space-x-2 text-brand-300 font-mono text-xs">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Parsing specification...</span>
+                </div>
+              ) : (
+                <>
+                  <Upload className="w-6 h-6 text-brand-400 mb-2" />
+                  <span className="text-xs font-mono text-gray-200 font-semibold">
+                    {selectedFile ? selectedFile.name : "Choose OpenAPI 3.x / Swagger 2.0 / Postman v2.1 (.json, .yaml, .yml)"}
+                  </span>
+                  <span className="text-[11px] font-mono text-gray-500 mt-1">
+                    Dry-run preview runs automatically before saving
+                  </span>
+                </>
+              )}
+              <input
+                type="file"
+                accept=".json,.yaml,.yml"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+            </label>
+          ) : (
+            <div className="flex items-center space-x-2">
+              <input
+                type="url"
+                value={specUrl}
+                onChange={(e) => setSpecUrl(e.target.value)}
+                placeholder="https://api.example.com/openapi.json"
+                className="flex-1 px-3 py-2.5 rounded-lg bg-surface-base border border-surface-border text-white text-xs font-mono"
+              />
+              <button
+                type="button"
+                onClick={handleFetchUrl}
+                disabled={isParsing || !specUrl.trim()}
+                className="tactile-btn px-4 py-2.5 rounded-lg text-xs font-mono font-bold text-brand-300 border border-brand-500/40 bg-brand-500/10 hover:text-white disabled:opacity-40 flex items-center space-x-1.5"
+              >
+                {isParsing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
+                <span>Fetch Spec</span>
+              </button>
+            </div>
+          )}
 
           {/* Preview Section */}
           {preview && (

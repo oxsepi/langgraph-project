@@ -45,6 +45,8 @@ import {
   createWorkspaceSource,
   previewOpenAPISourceImport,
   importOpenAPISource,
+  previewOpenAPIURLImport,
+  importOpenAPIURLSource,
   deleteAPISource,
   deleteEndpoint,
   updateEndpoint,
@@ -1082,6 +1084,21 @@ export default function App(): JSX.Element {
                   onImport={async (file: File, options: ImportOpenAPISourceOptions) => {
                     if (!selectedWorkspaceId) return;
                     await importOpenAPISource(selectedWorkspaceId, file, options);
+                    await Promise.all([
+                      loadSourcesData(selectedWorkspaceId),
+                      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+                      loadAuditData(),
+                    ]);
+                  }}
+                  onPreviewUrl={(url: string) => {
+                    if (!selectedWorkspaceId) {
+                      return Promise.reject(new Error("No workspace selected."));
+                    }
+                    return previewOpenAPIURLImport(selectedWorkspaceId, url);
+                  }}
+                  onImportUrl={async (url: string, options: ImportOpenAPISourceOptions) => {
+                    if (!selectedWorkspaceId) return;
+                    await importOpenAPIURLSource(selectedWorkspaceId, url, options);
                     await Promise.all([
                       loadSourcesData(selectedWorkspaceId),
                       fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
