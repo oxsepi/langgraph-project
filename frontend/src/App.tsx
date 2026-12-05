@@ -27,7 +27,7 @@ import {
   CreateAPISourcePayload,
   ImportOpenAPISourceOptions,
 } from "./types/workspace";
-import { SafetyRule, SafetyAlert, AuditEventItem, AgentRunItem } from "./types/rules";
+import { SafetyRule, SafetyAlert, AuditEventItem, AgentRunItem, MonitorStatusResponse } from "./types/rules";
 import { AgentStreamEvent, PlanItem } from "./types/agent";
 import {
   fetchHealth,
@@ -36,6 +36,10 @@ import {
   fetchWorkspaceSources,
   fetchSafetyRules,
   deleteSafetyRule,
+  fetchMonitorStatus,
+  clearMonitorAlerts,
+  checkMonitorRuleNow,
+  updateMonitorRule,
   createWorkspaceEndpoint,
   createSourceEndpoint,
   createWorkspaceSource,
@@ -49,7 +53,7 @@ import {
   fetchAgentRuns,
 } from "./api/client";
 import { streamAgentQuery } from "./api/stream";
-import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key, Upload, Trash2 } from "lucide-react";
+import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key, Upload, Trash2, Clock, Play, Pause, X } from "lucide-react";
 
 export default function App(): JSX.Element {
   const [activeTab, setActiveTab] = useState<TabType>("operation");
@@ -60,6 +64,7 @@ export default function App(): JSX.Element {
   const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
   const [apiSources, setApiSources] = useState<APISourceItem[]>([]);
   const [safetyRules, setSafetyRules] = useState<SafetyRule[]>([]);
+  const [monitorStatus, setMonitorStatus] = useState<MonitorStatusResponse | null>(null);
   const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
   const [agentRuns, setAgentRuns] = useState<AgentRunItem[]>([]);
   const [isRefreshingAudit, setIsRefreshingAudit] = useState(false);
@@ -185,8 +190,28 @@ export default function App(): JSX.Element {
   useEffect(() => {
     if (activeTab === "audit") {
       loadAuditData();
+      fetchSafetyRules().then(setSafetyRules).catch(() => {});
+      fetchMonitorStatus().then(setMonitorStatus).catch(() => {});
     }
   }, [activeTab, loadAuditData]);
+
+  // Poll background scheduled rule monitor status every 10s
+  useEffect(() => {
+    let active = true;
+    const poll = () => {
+      fetchMonitorStatus()
+        .then((st) => {
+          if (active) setMonitorStatus(st);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = setInterval(poll, 10000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
 
 
   // Fetch endpoints and API sources whenever workspace changes
@@ -786,6 +811,59 @@ export default function App(): JSX.Element {
           </div>
         ) : (
           <div className="flex-1 flex flex-col space-y-6">
+            {/* Live Background Monitor Alerts Banner (visible across all tabs) */}
+            {monitorStatus && monitorStatus.recent_alerts.length > 0 && (
+              <div className="p-4 rounded-xl border border-amber-500/50 bg-amber-950/35 flex flex-col space-y-2.5 font-mono">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center space-x-2 text-xs font-bold text-amber-300 uppercase tracking-wider">
+                    <Clock className="w-4 h-4 text-amber-400 animate-pulse" />
+                    <span>
+                      Scheduled Monitor Alerts ({monitorStatus.recent_alerts.length})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await clearMonitorAlerts().catch(() => {});
+                      fetchMonitorStatus().then(setMonitorStatus).catch(() => {});
+                    }}
+                    className="flex items-center space-x-1 px-2.5 py-1 rounded-md text-[10px] text-gray-300 hover:text-white bg-surface-base/70 border border-surface-border cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Clear Alerts</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {monitorStatus.recent_alerts.slice(0, 6).map((a) => (
+                    <div
+                      key={a.id}
+                      className="p-2.5 rounded-lg bg-surface-base/80 border border-surface-border text-xs flex flex-col space-y-1"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-brand-300 font-bold">
+                          {a.endpoint_operation_key} ({a.source_path})
+                        </span>
+                        <span
+                          className={`text-[10px] px-1.5 py-0.2 rounded font-bold ${
+                            a.severity === "CRITICAL"
+                              ? "text-red-400 bg-red-500/15 border border-red-500/30"
+                              : "text-amber-400 bg-amber-500/15 border border-amber-500/30"
+                          }`}
+                        >
+                          {a.severity}
+                        </span>
+                      </div>
+                      <p className="text-white text-[11px]">{a.message}</p>
+                      <div className="text-[10px] text-gray-500 flex items-center justify-between">
+                        <span>Observed: {String(a.observed_value)} | Limit: {JSON.stringify(a.threshold)}</span>
+                        <span>{new Date(a.triggered_at).toLocaleTimeString()}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Mission Operations Deck */}
             {activeTab === "operation" && (
               <div className="flex-1 flex flex-col space-y-6">
@@ -1059,7 +1137,9 @@ export default function App(): JSX.Element {
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {safetyRules.map((rule) => (
+                      {safetyRules.map((rule) => {
+                        const runtimeState = monitorStatus?.rule_states?.[`${rule.metric}::${rule.rule_id}`];
+                        return (
                         <div
                           key={`${rule.metric}-${rule.rule_id}`}
                           className="tactile-convex p-4 rounded-xl border border-surface-border flex flex-col justify-between"
@@ -1080,8 +1160,18 @@ export default function App(): JSX.Element {
                                     when {rule.when_path} == {String(rule.when_equals)}
                                   </span>
                                 )}
+                                {rule.monitor_interval_seconds && (
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 flex items-center space-x-1">
+                                    <Clock className="w-2.5 h-2.5" />
+                                    <span>
+                                      {rule.monitor_enabled
+                                        ? `Every ${rule.monitor_interval_seconds}s`
+                                        : `Paused (${rule.monitor_interval_seconds}s)`}
+                                    </span>
+                                  </span>
+                                )}
                               </div>
-                              <div className="flex items-center space-x-1.5 shrink-0">
+                              <div className="flex items-center space-x-1 shrink-0">
                                 <span
                                   className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold ${
                                     rule.severity === "CRITICAL"
@@ -1093,6 +1183,40 @@ export default function App(): JSX.Element {
                                 >
                                   {rule.severity}
                                 </span>
+                                {rule.monitor_interval_seconds && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await updateMonitorRule(rule.metric, rule.rule_id, {
+                                          monitor_enabled: !rule.monitor_enabled,
+                                        });
+                                        const updated = await fetchSafetyRules().catch(() => []);
+                                        setSafetyRules(updated);
+                                      }}
+                                      title={rule.monitor_enabled ? "Pause Timer" : "Resume Timer"}
+                                      className="p-1 rounded hover:bg-surface-subtle text-gray-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                                    >
+                                      {rule.monitor_enabled ? (
+                                        <Pause className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <Play className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await checkMonitorRuleNow(rule.metric, rule.rule_id).catch(() => {});
+                                        fetchMonitorStatus().then(setMonitorStatus).catch(() => {});
+                                        loadAuditData();
+                                      }}
+                                      title="Run Monitor Check Now"
+                                      className="p-1 rounded hover:bg-emerald-500/15 text-gray-400 hover:text-emerald-300 transition-colors cursor-pointer"
+                                    >
+                                      <Clock className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
                                 <button
                                   type="button"
                                   onClick={async () => {
@@ -1109,6 +1233,23 @@ export default function App(): JSX.Element {
                               </div>
                             </div>
                             <p className="text-xs font-mono text-gray-300 mb-2">{rule.message}</p>
+                            {runtimeState && (
+                              <p className="text-[10px] font-mono text-gray-500 mb-2">
+                                Last check: {new Date(runtimeState.last_checked_at).toLocaleTimeString()} · Value:{" "}
+                                <span className="text-gray-300">{String(runtimeState.last_value ?? "—")}</span> · Status:{" "}
+                                <span
+                                  className={
+                                    runtimeState.last_status === "triggered"
+                                      ? "text-amber-400 font-bold"
+                                      : runtimeState.last_status === "error"
+                                      ? "text-red-400"
+                                      : "text-emerald-400"
+                                  }
+                                >
+                                  {runtimeState.last_status}
+                                </span>
+                              </p>
+                            )}
                           </div>
                           <div className="p-2 rounded bg-surface-base border border-surface-border text-[11px] font-mono text-gray-400 flex items-center justify-between gap-2">
                             <span className="truncate">ID: {rule.rule_id}</span>
@@ -1118,7 +1259,8 @@ export default function App(): JSX.Element {
                             </span>
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

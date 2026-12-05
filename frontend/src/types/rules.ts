@@ -10,6 +10,38 @@ export interface SafetyRule {
   endpoint_operation_key?: string | null;
   when_path?: string | null;
   when_equals?: unknown;
+  monitor_interval_seconds?: number | null;
+  monitor_parameters?: Record<string, unknown> | null;
+  monitor_enabled?: boolean;
+}
+
+export interface MonitorRuleState {
+  metric_key: string;
+  rule_id: string;
+  endpoint_operation_key: string;
+  last_checked_at: string;
+  last_status: "ok" | "triggered" | "error" | string;
+  last_value?: unknown;
+  last_error?: string | null;
+}
+
+export interface MonitorAlertItem {
+  id: string;
+  rule_id: string;
+  metric: string;
+  endpoint_operation_key: string;
+  source_path: string;
+  observed_value: unknown;
+  threshold: unknown;
+  severity: "INFO" | "WARNING" | "CRITICAL" | string;
+  message: string;
+  triggered_at: string;
+}
+
+export interface MonitorStatusResponse {
+  running: boolean;
+  rule_states: Record<string, MonitorRuleState>;
+  recent_alerts: MonitorAlertItem[];
 }
 
 export interface SafetyAlert {

@@ -176,6 +176,9 @@ export interface EndpointRuleItem {
   source_unit?: string | null;
   when_path?: string | null;
   when_equals?: unknown;
+  monitor_interval_seconds?: number | null;
+  monitor_parameters?: Record<string, unknown> | null;
+  monitor_enabled?: boolean;
   is_active: boolean;
 }
 
@@ -191,6 +194,9 @@ export interface CreateEndpointRulePayload {
   source_unit?: string;
   when_path?: string;
   when_equals?: unknown;
+  monitor_interval_seconds?: number;
+  monitor_parameters?: Record<string, unknown>;
+  monitor_enabled?: boolean;
 }
 
 export interface TestEndpointRulePayload {

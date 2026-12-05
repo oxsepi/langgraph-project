@@ -17,7 +17,7 @@ import {
   EndpointParameterItem,
   EndpointDiscoverPathsResponse,
 } from "../types/workspace";
-import { SafetyRule, AuditEventItem, AgentRunItem } from "../types/rules";
+import { SafetyRule, AuditEventItem, AgentRunItem, MonitorStatusResponse } from "../types/rules";
 import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
 
 const BASE_URL = "/api";
@@ -283,6 +283,47 @@ export async function discoverEndpointPaths(
     body: JSON.stringify({ parameters, json_body: jsonBody }),
   });
   return handleResponse<EndpointDiscoverPathsResponse>(res);
+}
+
+export async function fetchMonitorStatus(): Promise<MonitorStatusResponse> {
+  const res = await fetch(`${BASE_URL}/monitor/status`);
+  return handleResponse<MonitorStatusResponse>(res);
+}
+
+export async function clearMonitorAlerts(): Promise<{ status: string; cleared_count: number }> {
+  const res = await fetch(`${BASE_URL}/monitor/alerts/clear`, { method: "POST" });
+  return handleResponse<{ status: string; cleared_count: number }>(res);
+}
+
+export async function checkMonitorRuleNow(
+  metricKey: string,
+  ruleId: string
+): Promise<Record<string, unknown>> {
+  const res = await fetch(
+    `${BASE_URL}/monitor/rules/${encodeURIComponent(metricKey)}/${encodeURIComponent(ruleId)}/check-now`,
+    { method: "POST" }
+  );
+  return handleResponse<Record<string, unknown>>(res);
+}
+
+export async function updateMonitorRule(
+  metricKey: string,
+  ruleId: string,
+  payload: {
+    monitor_enabled?: boolean;
+    monitor_interval_seconds?: number;
+    monitor_parameters?: Record<string, unknown>;
+  }
+): Promise<Record<string, unknown>> {
+  const res = await fetch(
+    `${BASE_URL}/monitor/rules/${encodeURIComponent(metricKey)}/${encodeURIComponent(ruleId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
+  return handleResponse<Record<string, unknown>>(res);
 }
 
 
