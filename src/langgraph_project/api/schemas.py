@@ -245,7 +245,7 @@ class OpenAPIPreviewAuth(BaseModel):
 
 
 class OpenAPIPreviewResponse(BaseModel):
-    """Dry-run preview response for an uploaded OpenAPI/Swagger specification."""
+    """Dry-run preview response for an uploaded OpenAPI/Swagger/Postman specification."""
     spec_version: str
     source_name: str
     version: str
@@ -254,6 +254,25 @@ class OpenAPIPreviewResponse(BaseModel):
     auth: OpenAPIPreviewAuth
     endpoints: list[OpenAPIPreviewEndpoint] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
+class OpenAPIURLPreviewRequest(BaseModel):
+    """Dry-run preview request fetching an OpenAPI/Swagger/Postman spec from a remote URL."""
+    url: str = Field(..., min_length=8)
+
+
+class OpenAPIURLImportRequest(BaseModel):
+    """Import an OpenAPI/Swagger/Postman specification directly from an HTTP(S) URL."""
+    url: str = Field(..., min_length=8)
+    source_name: str | None = None
+    base_url: str | None = None
+    selected_operation_keys: list[str] | None = None
+    auth_type: str | None = None
+    header_name: str | None = None
+    param_name: str | None = None
+    placement: str | None = None
+    secret_ref: str | None = None
+    secret_value: str | None = None
 
 
 class EndpointRuleCreateRequest(BaseModel):
