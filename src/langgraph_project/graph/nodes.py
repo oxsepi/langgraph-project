@@ -392,14 +392,7 @@ def create_synthesizer_node(
         messages = list(state.get("messages", []))
         plan = state.get("plan", [])
 
-        # Remove trailing unresolved AIMessage with tool_calls (e.g. from loop/limit cutoff)
-        # so OpenAI-compatible chat models do not reject dangling tool_calls without ToolMessages.
-        while (
-            messages
-            and isinstance(messages[-1], AIMessage)
-            and getattr(messages[-1], "tool_calls", None)
-        ):
-            messages.pop()
+        messages = _drop_dangling_tool_call_messages(messages)
 
         synthesis_directive = (
             "You are an operational intelligence synthesizer. "
@@ -420,6 +413,18 @@ def create_synthesizer_node(
             synthesis_messages = [SystemMessage(content=full_directive)] + messages[1:]
         else:
             synthesis_messages = [SystemMessage(content=full_directive)] + messages
+
+        # Ensure the conversation ends on a user turn so OpenAI-compatible local models
+        # (such as Qwen in LM Studio) do not return an empty completion after an assistant turn.
+        if synthesis_messages and isinstance(synthesis_messages[-1], AIMessage):
+            synthesis_messages.append(
+                HumanMessage(
+                    content=(
+                        "Provide the final consolidated response now, explicitly listing the result "
+                        "for every requested item from the tool outputs above."
+                    )
+                )
+            )
 
         response = model.invoke(synthesis_messages)
 
