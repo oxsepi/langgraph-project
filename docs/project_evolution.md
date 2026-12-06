@@ -138,24 +138,25 @@ Because of time constraints, the backend API and frontend were developed in para
 
 The purpose of this separation is to provide an independent interface for managing users, workspaces, API resources, configurations, and other system capabilities.
 
-## 11. Current Project Status
+## 11. Recent Completed Capabilities
 
-At the time this document was written, the project was estimated to be approximately 70% implemented.
+Since the initial backend/frontend split, several core infrastructure capabilities have been implemented and verified end-to-end:
 
-The main architectural layers have been established, and development of the backend and frontend is underway. However, some capabilities still require implementation, integration, and testing.
+- **Dynamic JSON-Path Endpoint Rules & Live Path Discovery:** Removed hardcoded fallback safety rules (`pressure_psi`) in favor of endpoint-scoped declarative rules stored via `APIFieldMapping` + `MetricDefinition`. Users can probe any registered endpoint live (`discover-paths`) to inspect response JSON paths, define conditional filters (`when_path == when_equals`), optional unit conversions (`source_unit` -> `target_unit`), and dry-run rules before saving.
+- **Unified Data Guard Pipeline:** `DataGuardPipeline` now chains `FieldMappingService` (with `UnitConverter` integration) and `RuleEvaluator` (with numeric-string coercion) so tool outputs are evaluated deterministically during agent runs and background checks.
+- **Scheduled Background Threshold Monitoring:** `RuleMonitorService` runs inside FastAPI's `lifespan` loop to periodically poll monitored endpoints on user-configured intervals, evaluate their rules without LLM involvement, raise live advisory/critical alerts, and log violations to the audit trail.
+- **OpenAPI 3.x, Swagger 2.0, and Postman Collection v2.1 Import:** `OpenAPIImportService` parses JSON/YAML specifications from either file upload or remote URL (with `$ref` resolution, `allOf`/`oneOf`/`anyOf` schema merging, and Postman v2.1 normalization), previews endpoints, and registers sources, auth configs, endpoints, and parameters in one flow.
+- **Live Execution Trace UI:** Replaced the heavy React Flow graph (`@xyflow/react`) with a compact row-by-row `LiveExecutionStepper` that streams step states, tool payloads, and guard results in real time.
+
+## 12. Remaining Goals
 
 Important remaining goals include:
 
-- Completing the deterministic rule system and periodic monitoring.
-- Completing and integrating data-processing capabilities.
-- Further developing and testing the agent graph.
 - Exploring and implementing Plan-and-Solve and task decomposition.
-- Completing the frontend and its integration with the backend.
-- Testing the integration and access boundaries between the system's layers and workspaces.
+- Expanding integration tests and access boundaries (authentication, workspace-level authorization, and tenant isolation).
+- Adding full support for `basic` and `oauth2` authentication flows, retry policies, and pagination in the execution service.
 
-The 70% figure is a development estimate, not a measured completion metric.
-
-## 12. Long-Term Vision
+## 13. Long-Term Vision
 
 The long-term goal is to build a modular and extensible infrastructure for creating and running agents using LangGraph and local LLMs.
 

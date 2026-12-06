@@ -179,7 +179,29 @@ Deletes remove measurements, raw payloads, executions, field mappings, and param
 
 `POST .../rules` does not write an audit row. `list_workspace_endpoints` calls `list_all_by_workspace`, which only includes endpoints whose source status is `active`. A non-list return would fall back to `list_available_by_workspace`. The repository returns a list, so that fallback does not run.
 
-## 12. Boundaries
+## 12. Dynamic Endpoint Rules, Path Discovery, Import, and Monitoring Routes
+
+Additional route groups extend workspace management without hardcoding domain logic:
+
+- **OpenAPI / Swagger / Postman Import (`api/routes/workspaces.py`):**
+  - `POST /api/workspaces/{workspace_id}/sources/import/preview` and `POST /api/workspaces/{workspace_id}/sources/import` accept a multipart file upload (`.json`, `.yaml`, `.yml`) for OpenAPI 3.x, Swagger 2.0, or Postman Collection v2.1 specs.
+  - `POST /api/workspaces/{workspace_id}/sources/import/preview-url` and `POST /api/workspaces/{workspace_id}/sources/import-url` fetch a remote specification URL (`http://` or `https://`), parse it with `OpenAPIImportService`, and preview or register the source, auth config, selected endpoints, and parameters.
+- **Dynamic Endpoint Rules & Live Path Discovery (`api/routes/workspaces.py`):**
+  - `GET /api/workspaces/{workspace_id}/endpoints/{endpoint_id}/rules` lists active rules bound to an endpoint's `APIFieldMapping` rows.
+  - `POST /api/workspaces/{workspace_id}/endpoints/{endpoint_id}/rules` creates a `MetricDefinition` rule and `APIFieldMapping` (supporting `source_path`, `operator`, `threshold`, `severity`, `message`, optional `source_unit`/`target_unit`, optional `when_path`/`when_equals` filter, and optional `monitor_enabled`/`monitor_interval_seconds`/`monitor_parameters`).
+  - `POST /api/workspaces/{workspace_id}/endpoints/{endpoint_id}/rules/test` dry-runs a rule against a sample JSON payload before saving.
+  - `GET /api/workspaces/{workspace_id}/endpoints/{endpoint_id}/parameters` returns the active version's parameter definitions for probing.
+  - `POST /api/workspaces/{workspace_id}/endpoints/{endpoint_id}/discover-paths` executes the endpoint live with supplied parameters and returns flattened JSON paths and sample values via `extract_json_paths`.
+  - `DELETE /api/workspaces/{workspace_id}/rules/{metric_key}/{rule_id}` deletes a rule (and removes orphaned mappings/metrics when no rules remain).
+- **Scheduled Background Monitor (`api/routes/monitor.py`):**
+  - `GET /api/monitor/status` returns scheduler state, monitored rule statuses, and active background alerts.
+  - `POST /api/monitor/alerts/clear` clears active background alerts from memory.
+  - `PATCH /api/monitor/rules/{metric_key}/{rule_id}` updates monitoring schedule (`enabled`, `interval_seconds`, `parameters`) on a rule.
+  - `POST /api/monitor/rules/{metric_key}/{rule_id}/check` triggers an immediate one-off background check for a rule.
+
+Hardcoded `pressure_psi` fallback rules have been removed; only rules defined in the database are loaded by the guard pipeline and monitor.
+
+## 13. Boundaries
 
 This package does not:
 
@@ -192,7 +214,7 @@ This package does not:
 - return `unhealthy` from health;
 - hide exception text on a failed query or stream.
 
-## 13. Testing status
+## 14. Testing status
 
 API tests use FastAPI's test client or call route functions with a mock session. They do not start Uvicorn.
 
@@ -202,5 +224,8 @@ API tests use FastAPI's test client or call route functions with a mock session.
 | `test_api_agent.py` | OpenAPI contains `/api/agent/query`. A scripted graph returns the answer, one tool step, and calls the execution service. A graph exception becomes HTTP 500 and the detail contains `Agent graph execution failed`. |
 | `test_api_workspaces.py` | OpenAPI paths for workspaces, sources, endpoints, and rules. List and create helpers read the mock session. Rule creation appends metadata. Source delete removes the source row. |
 | `test_api_streaming.py` | OpenAPI contains `/api/agent/stream`. `generate_agent_events` emits `start`, `context_loaded`, `node_started`, tool activity, `guard_checked`, `completed`, and `[DONE]`. `node_started` is yielded before the scripted model returns. The route response is `text/event-stream` and includes the padding comment. |
+| `test_api_endpoint_rules.py` | Endpoint rule CRUD, dry-run testing, parameter inspection, live path discovery, and conditional `when_path`/`when_equals` persistence. |
+| `test_api_openapi_import.py` | File upload and remote URL preview/import routes for OpenAPI 3.x, Swagger 2.0, and Postman v2.1 specs. |
+| `test_rule_monitor_service.py` | Background monitor polling, alert triggering, alert clearing, and schedule updates. |
 
 `TESTING.md` lists the command and the branches these modules do not cover.

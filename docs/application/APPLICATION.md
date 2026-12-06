@@ -2,11 +2,14 @@
 
 ## 1. Overview
 
-The `application` package turns stored workspace configuration into three use cases:
+The `application` package turns stored workspace configuration into six use cases:
 
 - execute one database-defined HTTP endpoint and persist the attempt;
 - expose the workspace's active endpoints as LangChain tools;
-- rebuild recent conversation turns from completed agent runs.
+- rebuild recent conversation turns from completed agent runs;
+- parse and import OpenAPI 3.x, Swagger 2.0, and Postman Collection v2.1 specs (from file or URL) into workspace sources and endpoints;
+- manage dynamic JSON-path endpoint rules and probe live endpoints for JSON path discovery;
+- run scheduled background threshold monitoring against registered endpoints.
 
 It is the layer that sits between PostgreSQL, the connector, and the agent API. It does not decide which tool the model should call, and it does not evaluate safety rules or field mappings.
 
@@ -21,6 +24,9 @@ Validation and secret lookup happen before any execution row is written. The HTT
 | `api_execution_service.py` | Load a plan, build the connector request, call `APIManager`, and persist the outcome. |
 | `agent_tools.py` | Build one `StructuredTool` per enabled endpoint that has an active version. |
 | `conversation_service.py` | Read completed `agent_runs` for one workspace session. |
+| `openapi_import_service.py` | Parse OpenAPI 3.x, Swagger 2.0, and Postman v2.1 specs (file or remote URL) with `$ref` and `allOf`/`oneOf`/`anyOf` resolution, preview endpoints, and persist them. |
+| `endpoint_rule_service.py` | Create, list, delete, dry-run test, and live-probe dynamic JSON-path rules bound to endpoints. |
+| `rule_monitor_service.py` | Periodically execute monitored endpoints in the background, evaluate rules via `DataGuardPipeline`, and track active alerts. |
 | `__init__.py` | Export the execution service, its result, the secret provider, and the application exceptions. |
 
 `load_workspace_tools`, `ConversationMemoryService`, and `ToolSchemaBuildError` are importable from their modules. They are not in `__all__`.
@@ -236,7 +242,15 @@ Each recent row becomes a `HumanMessage` with the full prompt. A `final_response
 
 The service does not write runs, summaries, or messages. It does not filter by user.
 
-## 13. Boundaries
+## 13. OpenAPI / Postman Import, Dynamic Endpoint Rules, and Background Monitoring
+
+Three additional services sit alongside execution and conversation memory:
+
+- **`OpenAPIImportService` (`openapi_import_service.py`):** Accepts JSON or YAML content (or fetches from an `http://`/`https://` URL via `httpx`). Detects OpenAPI 3.x, Swagger 2.0, or Postman Collection v2.1 (converting Postman collections into a normalized OpenAPI structure), resolves local `#/` `$ref` pointers with cycle protection, merges `allOf` / `oneOf` / `anyOf` object schemas, extracts path/query/header parameters and auth schemes (`api_key`, `bearer`, `none`), and persists selected endpoints in one transaction.
+- **`EndpointRuleService` (`endpoint_rule_service.py`):** Manages dynamic rules tied to a specific endpoint's active version via `APIFieldMapping` + `MetricDefinition`. Supports live path discovery (`discover_endpoint_paths`) by calling `APIExecutionService.execute` and flattening the returned JSON with `extract_json_paths`, dry-run validation (`dry_run_rule`), conditional filters (`when_path`, `when_equals`), unit conversion pairs (`source_unit`, `target_unit`), and optional monitoring metadata (`monitor_enabled`, `monitor_interval_seconds`, `monitor_parameters`).
+- **`RuleMonitorService` (`rule_monitor_service.py`):** Runs an async background loop started by FastAPI's `lifespan`. On each tick, it checks rules with `monitor_enabled=True` whose interval has elapsed, invokes `APIExecutionService.execute` with the rule's `monitor_parameters`, evaluates the response with `DataGuardPipeline`, stores active alerts in memory (clearable via API), and writes audit events for triggered violations.
+
+## 14. Boundaries
 
 This package does not:
 
@@ -252,7 +266,7 @@ This package does not:
 
 The API routes construct `APIExecutionService`, call `load_workspace_tools`, and call `get_session_history`. That wiring is outside this package.
 
-## 14. Testing status
+## 15. Testing status
 
 Application unit tests do not open PostgreSQL and do not call a live API. They use fake sessions, fake secret providers, and a fake manager factory.
 
@@ -263,5 +277,8 @@ Application unit tests do not open PostgreSQL and do not call a live API. They u
 | `test_secret_provider.py` | Process environment, `.env` fallback, process override, missing and blank secrets, blank reference, and `env_file=None`. |
 | `test_agent_tools.py` | Description and schema, body separated from parameters, duplicate names, unknown data type, reserved `body`, skip when no active version, empty workspace, retryable parameter errors, and secret names removed from configuration errors. |
 | `test_conversation_service.py` | No session id, full messages under the window, and older runs reduced to a text summary. |
+| `test_openapi_import_service.py` | OpenAPI 3.x, Swagger 2.0, Postman v2.1 parsing, `$ref` resolution, `allOf`/`oneOf`/`anyOf` merging, URL fetching, preview filtering, and persistence. |
+| `test_endpoint_rule_service.py` | Dynamic rule creation, listing, deletion, dry-run validation, unit conversion config, conditional `when_path`/`when_equals` filters, and live path discovery. |
+| `test_rule_monitor_service.py` | Background polling interval gating, alert capture and clearing, and manual check execution. |
 
 `TESTING.md` in this folder lists the command and the branches these modules do not cover.

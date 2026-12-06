@@ -2,23 +2,23 @@
 
 ## 1. Overview
 
-The `processing` package is the deterministic data-shaping boundary. It does three separate jobs:
+The `processing` package is the deterministic data-shaping boundary. It does four jobs:
 
-- convert a number between a fixed set of engineering units;
-- pull values out of a JSON payload with a stored field path and an optional scale;
-- evaluate declarative threshold rules against an already extracted value.
+- convert a number between a fixed set of engineering units (`unit_converter.py`);
+- pull values out of a JSON payload with a stored field path, optional conditional filter, optional unit conversion, and optional scale, plus flatten sample payloads for live path discovery (`field_mapping.py`);
+- evaluate declarative threshold rules against an extracted value, including numeric-string coercion (`rule_engine.py`);
+- chain field mapping, unit conversion, and rule evaluation into one unified guard stage (`pipeline.py`).
 
-The three modules do not call each other. `FieldMappingService` does not convert units, and `RuleEvaluator` does not read `source_path` or `metric.unit`. A caller that wants all three steps has to chain them.
-
-Nothing in this package writes `measurements`, `raw_payloads`, or audit rows. It also does not schedule periodic checks.
+Nothing in this package writes `measurements`, `raw_payloads`, or audit rows. It also does not schedule periodic checks (scheduling lives in `application.rule_monitor_service`).
 
 ## 2. Package structure
 
 | Module | Responsibility |
 |---|---|
 | `unit_converter.py` | Canonicalize unit strings and convert a number inside one physical dimension. |
-| `field_mapping.py` | Read a dot/bracket path, apply `transform_config`, and return `MappedMetricValue` rows. |
-| `rule_engine.py` | Compare one value with one or more `RuleDefinition`s, and parse rules from `MetricDefinition.metadata_json`. |
+| `field_mapping.py` | Read a dot/bracket path, apply `transform_config` (including `source_unit`/`target_unit` via `UnitConverter` and `when_path`/`when_equals` filters), return `MappedMetricValue` rows, and flatten payloads via `extract_json_paths`. |
+| `rule_engine.py` | Compare one value with one or more `RuleDefinition`s (coercing numeric strings when comparing against numeric thresholds), and parse rules from `MetricDefinition.metadata_json`. |
+| `pipeline.py` | `DataGuardPipeline` chaining `FieldMappingService` and `RuleEvaluator` over tool or monitor payloads. |
 | `__init__.py` | Re-export the public types and functions. |
 
 `field_mapping.py` imports `APIFieldMapping` and `MetricDefinition`. `rule_engine.py` imports `MetricDefinition` and `MappedMetricValue`. `unit_converter.py` imports neither the database nor the other processing modules.
@@ -32,7 +32,7 @@ Nothing in this package writes `measurements`, `raw_payloads`, or audit rows. It
 | Dataclasses | `MappedMetricValue`, `RuleDefinition`, `RuleAlert`, `MetricEvaluationResult`. | Results are frozen values. They are not ORM rows. |
 | `MetricDefinition.metadata_json` | `RuleEvaluator.parse_rules_from_metric`. | Rules are stored in the existing JSON column under the key `rules`. This package does not add a rules table. |
 
-The graph guard and the workspace API call `RuleEvaluator` from outside this package. They do not call `FieldMappingService` or `UnitConverter`.
+The graph guard (`graph.nodes`), `RuleMonitorService`, and `EndpointRuleService` call `DataGuardPipeline` (which chains `FieldMappingService`, `UnitConverter`, and `RuleEvaluator`).
 
 ## 4. Unit conversion
 
@@ -100,13 +100,14 @@ The bracket form is one index per segment: `name[digits]`, and `name` is letters
 | Key | When it runs |
 |---|---|
 | `default` | Only when the current value is `None`. |
-| `multiplier` | After default, only when the value is an `int` or `float`. `bool` qualifies because it is an `int`. |
+| `source_unit` / `target_unit` | After default, converts numeric values (including numeric strings) via `UnitConverter.convert(value, source_unit, target_unit)`. |
+| `multiplier` | After unit conversion, only when the value is an `int` or `float`. `bool` qualifies because it is an `int`. |
 | `offset` | Added after the multiplier, on the same numeric values. |
 | `round` | Python `round` after offset, and only when the configured digit count is an `int`. |
 
-A string, dict, or list is not multiplied. A numeric default is multiplied and offset when those keys are also present.
+In addition, `APIFieldMapping.transform_config` supports optional conditional filtering before extraction: if `when_path` and `when_equals` are set, the mapping is skipped unless the value at `when_path` matches `when_equals` (case-insensitive string comparison).
 
-This is not `UnitConverter`. A multiplier of `14.5038` is whatever number the stored config contains. The unit tables are not consulted, and `metric.unit` is not read.
+`extract_json_paths(payload)` recursively flattens a JSON dict/list into `(path, sample_value)` entries for live endpoint path discovery.
 
 ## 7. Field mapping
 
@@ -144,7 +145,7 @@ For an active pair:
 | `between` | | `threshold` is a list or tuple of length 2 and `min <= value <= max`. Both ends are included. |
 | `outside` | | `threshold` is a list or tuple of length 2 and `value < min` or `value > max`. The endpoints themselves do not trigger. |
 
-Any other operator raises `RuleEvaluationError`. `between` and `outside` raise `RuleEvaluationError` when the threshold is not a two-item list or tuple. A `TypeError` from the comparison is raised as `RuleEvaluationError` and the original error is chained. The message includes the value, its type name, and the threshold.
+Any other operator raises `RuleEvaluationError`. `between` and `outside` raise `RuleEvaluationError` when the threshold is not a two-item list or tuple. When an API returns a numeric string (such as `"46696.89000000"`) and the rule threshold is numeric, `RuleEvaluator` coerces the string to `float` before comparison. A `TypeError` from an incompatible comparison is raised as `RuleEvaluationError` and the original error is chained. The message includes the value, its type name, and the threshold.
 
 `evaluate(metric_key, value, rules)`:
 
@@ -166,7 +167,7 @@ Any other operator raises `RuleEvaluationError`. `between` and `outside` raise `
 
 For a dict item, `id` becomes `rule_id`, or `{metric.key}_rule_{n}` when `id` is missing. `n` is the 1-based position in the raw list, including items that were skipped. A missing `operator` becomes `">"`. `threshold` is taken as stored, including a missing value of `None`. A missing `severity` becomes `"WARNING"`. A missing `message` becomes `"{metric.name or metric.key} condition triggered."`. Invalid items do not raise.
 
-The workspace API writes this same `rules` list onto `MetricDefinition.metadata_json`. The graph guard later calls `RuleEvaluator.evaluate` with values found under the metric key on a tool payload, or under `payload["data"]`. That guard does not call `extract_value_by_path`.
+The workspace API writes this same `rules` list onto `MetricDefinition.metadata_json`. The graph guard and background monitor run `DataGuardPipeline`, which extracts endpoint-bound values via `FieldMappingService` (`extract_value_by_path` + `when_path` filters + `UnitConverter`) and evaluates them with `RuleEvaluator`, with a direct-key fallback for unmapped metrics.
 
 ## 9. Exceptions
 
@@ -194,7 +195,7 @@ This package does not:
 - treat `bool` as distinct from a number during scaling;
 - apply `default` for a required path that missed the payload.
 
-`graph.nodes` and `api.routes.agent` import `RuleEvaluator`. `api.routes.workspaces` stores rule dicts. Those callers are outside this package. `FieldMappingService` and `UnitConverter` currently have no production caller outside tests and this package's export list.
+`graph.nodes`, `api.routes.agent`, `application.endpoint_rule_service`, and `application.rule_monitor_service` all use `DataGuardPipeline`, `FieldMappingService`, `UnitConverter`, and `RuleEvaluator`.
 
 ## 11. Testing status
 
@@ -204,6 +205,7 @@ Processing unit tests construct values in memory. They do not open PostgreSQL.
 |---|---|
 | `test_unit_converter.py` | Bar, MPa, and kPa to psi. Celsius, Fahrenheit, Kelvin, and `°C`. GPM, LPM, and `m3/hr`. Metres to feet and kilopounds to pounds. The same unit is unchanged. Pressure cannot convert to Celsius, and metres cannot convert to kilograms. An unknown unit raises `UnknownUnitError`. |
 | `test_field_mapping.py` | Flat, nested, bracket, and digit-segment paths. Multiplier, offset, round, and a null default. A successful map copies the metric unit and rounds. A missing required path raises. An inactive metric is skipped even when the mapping is required. |
-| `test_rule_engine.py` | `>`, `<`, `between`, `outside`, and `==`. An unknown operator and a bad `between` threshold raise. Two thresholds on one value can both alert. Parsing one metadata rule keeps id, operator, threshold, and severity. A mapped batch alerts only the metric that crossed its rule. |
+| `test_rule_engine.py` | `>`, `<`, `between`, `outside`, and `==`, plus numeric-string coercion. An unknown operator and a bad `between` threshold raise. Two thresholds on one value can both alert. Parsing one metadata rule keeps id, operator, threshold, and severity. A mapped batch alerts only the metric that crossed its rule. |
+| `test_data_guard_pipeline.py` | End-to-end `DataGuardPipeline` chaining `FieldMappingService` (nested paths, `when_path`/`when_equals` filters, `UnitConverter` scaling) with `RuleEvaluator`. |
 
 `TESTING.md` in this folder lists the command and the branches these modules do not cover.

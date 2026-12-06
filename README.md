@@ -4,13 +4,16 @@ Reusable agent infrastructure: register HTTP APIs on a workspace, expose them as
 
 ## What is implemented
 
-- Workspace registry for API sources, endpoints, credentials, and declarative safety rules
+- Workspace registry for API sources, endpoints, credentials, and dynamic JSON-path safety rules
+- OpenAPI 3.x, Swagger 2.0, and Postman Collection v2.1 import (file upload or remote URL) with `$ref` and `allOf`/`oneOf`/`anyOf` resolution
+- Live JSON path discovery (`discover-paths`), conditional `When` filters, unit conversion, and dry-run rule testing
+- Scheduled background threshold monitoring (`RuleMonitorService`) with live advisory/critical alerts
 - Dynamic tools built from registered endpoints, with parameter normalization
-- LangGraph loop: agent reasoning, tool execution, and a data-guard stage
+- LangGraph loop: agent reasoning, tool execution, and a unified `DataGuardPipeline` stage
 - Conversation memory (sliding window plus a rolling summary) and a per-workspace system prompt
 - FastAPI backend with SSE streaming of graph and guard events
 - Postgres models for runs, steps, and an audit trail
-- React dashboard: registry, prompt console, and a live execution graph
+- React dashboard: registry, prompt console, live execution trace stepper, and monitor controls
 
 ## Layout
 
@@ -25,7 +28,7 @@ langgraph-project/
 │   ├── graph/                # LangGraph state, nodes, and routing
 │   └── processing/           # Field mapping, units, and the rule engine
 ├── migrations/
-└── docs/connectors/
+└── docs/                     # Layer-by-layer architecture and API documentation
 ```
 
 ## Requirements
