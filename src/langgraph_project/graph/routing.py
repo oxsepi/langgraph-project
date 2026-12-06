@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph import END
 
 from langgraph_project.graph.state import AgentState
@@ -42,8 +42,17 @@ def is_repeated_failing_call(messages: list[Any], next_tool_calls: list[dict[str
     return False
 
 
-def route_agent_output(state: AgentState) -> Literal["tools", "__end__"]:
-    """Route workflow either to tools or to finish the reasoning cycle, protecting against infinite tool loops."""
+def _has_tool_messages_in_current_turn(messages: list[Any]) -> bool:
+    for msg in reversed(messages):
+        if isinstance(msg, HumanMessage):
+            return False
+        if isinstance(msg, ToolMessage):
+            return True
+    return False
+
+
+def route_agent_output(state: AgentState) -> Literal["tools", "synthesizer", "__end__"]:
+    """Route workflow to tools, synthesizer, or finish, protecting against infinite tool loops."""
     messages = state.get("messages")
     if not messages:
         return END
@@ -54,15 +63,21 @@ def route_agent_output(state: AgentState) -> Literal["tools", "__end__"]:
 
         # 1. Break infinite cycles for repeated identical or non-retryable failing calls
         if is_repeated_failing_call(messages[:-1], tool_calls):
-            return END
+            return "synthesizer"
 
         # 2. Safety upper bound on total tool steps in a single mission
         ai_tool_messages_count = sum(
             1 for m in messages if isinstance(m, AIMessage) and getattr(m, "tool_calls", None)
         )
         if ai_tool_messages_count >= MAX_TOOL_CALL_STEPS:
-            return END
+            return "synthesizer"
 
         return "tools"
+
+    # 3. If the agent returned an empty message after tool calls, let synthesizer produce the final summary
+    if isinstance(last_message, AIMessage):
+        content_text = str(last_message.content or "").strip()
+        if not content_text and _has_tool_messages_in_current_turn(messages):
+            return "synthesizer"
 
     return END

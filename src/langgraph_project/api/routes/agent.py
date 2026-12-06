@@ -568,6 +568,22 @@ def generate_agent_events(
                                 })
                                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
+                elif node_name == "synthesizer":
+                    messages = node_update.get("messages", [])
+                    for msg in messages:
+                        if isinstance(msg, AIMessage) and msg.content:
+                            last_ai_content = str(msg.content)
+                            payload = {
+                                "event": "ai_message",
+                                "content": last_ai_content,
+                            }
+                            collected_steps.append({
+                                "node_name": "synthesizer",
+                                "step_type": "ai_thought",
+                                "tool_output": last_ai_content,
+                            })
+                            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
                 elif node_name == "tools":
                     # One result event per tool, as soon as that tool returns.
                     # Waiting for the guard dropped the data card whenever the

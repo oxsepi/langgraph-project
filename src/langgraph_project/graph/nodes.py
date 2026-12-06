@@ -145,8 +145,25 @@ def create_synthesizer_node(
     """Node that consolidates all executed tool outputs into a comprehensive, multi-item synthesized response."""
 
     def synthesizer_node(state: AgentState) -> dict[str, Any]:
+        _emit_stream_event({
+            "event": "node_started",
+            "node": "synthesizer",
+            "stage": "synthesis",
+            "title": "Response Synthesizer",
+            "detail": "Consolidating collected tool outputs into a final response...",
+        })
+
         messages = list(state.get("messages", []))
         plan = state.get("plan", [])
+
+        # Remove trailing unresolved AIMessage with tool_calls (e.g. from loop/limit cutoff)
+        # so OpenAI-compatible chat models do not reject dangling tool_calls without ToolMessages.
+        while (
+            messages
+            and isinstance(messages[-1], AIMessage)
+            and getattr(messages[-1], "tool_calls", None)
+        ):
+            messages.pop()
 
         synthesis_directive = (
             "You are an operational intelligence synthesizer. "
@@ -158,8 +175,16 @@ def create_synthesizer_node(
             "3. Factuality: Accurately report observed values from the tool results. If any tool returned a restriction or error, explain it clearly.\n"
             "4. Safety Violations: If any safety alerts or critical violations are present, highlight them prominently."
         )
+        if system_prompt and system_prompt.strip():
+            full_directive = f"{system_prompt.strip()}\n\n{synthesis_directive}"
+        else:
+            full_directive = synthesis_directive
 
-        synthesis_messages = [SystemMessage(content=synthesis_directive)] + messages
+        if messages and isinstance(messages[0], SystemMessage):
+            synthesis_messages = [SystemMessage(content=full_directive)] + messages[1:]
+        else:
+            synthesis_messages = [SystemMessage(content=full_directive)] + messages
+
         response = model.invoke(synthesis_messages)
 
         updated_plan = [

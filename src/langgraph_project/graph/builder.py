@@ -37,6 +37,10 @@ def build_agent_graph(
         "process_and_guard",
         create_data_guard_node(rules_by_metric, mappings_by_operation=mappings_by_operation),
     )
+    builder.add_node(
+        "synthesizer",
+        create_synthesizer_node(model, system_prompt=system_prompt),
+    )
 
     builder.add_edge(START, "agent")
     builder.add_conditional_edges(
@@ -44,10 +48,12 @@ def build_agent_graph(
         route_agent_output,
         {
             "tools": "tools",
+            "synthesizer": "synthesizer",
             END: END,
         },
     )
     builder.add_edge("tools", "process_and_guard")
     builder.add_edge("process_and_guard", "agent")
+    builder.add_edge("synthesizer", END)
 
     return builder.compile(checkpointer=checkpointer)
