@@ -699,11 +699,14 @@ export default function App(): JSX.Element {
           onError: (err) => {
             console.error("Stream execution error:", err);
             setExecutionSteps((prev) => [
-              ...prev,
+              ...prev.map((s) =>
+                s.status === "running" ? { ...s, status: "error" as const } : s
+              ),
               {
                 id: `step-${Date.now()}-${stepCounter}`,
                 index: stepCounter++,
                 type: "error",
+                status: "error",
                 title: "Transport / Network Error",
                 detail: err.message,
                 timestamp: new Date().toLocaleTimeString(),
@@ -712,6 +715,18 @@ export default function App(): JSX.Element {
             setIsStreaming(false);
           },
           onFinish: () => {
+            setExecutionSteps((prev) =>
+              prev.map((s) =>
+                s.status === "running"
+                  ? {
+                      ...s,
+                      status: "completed" as const,
+                      durationMs:
+                        s.startedAtMs !== undefined ? performance.now() - s.startedAtMs : undefined,
+                    }
+                  : s
+              )
+            );
             setIsStreaming(false);
             refreshHealth();
             loadAuditData();

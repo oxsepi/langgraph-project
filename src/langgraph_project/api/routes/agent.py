@@ -756,7 +756,11 @@ def stream_agent_query(
         worker = asyncio.create_task(asyncio.to_thread(produce))
         try:
             while True:
-                item = await queue.get()
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=5.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
                 if item is None:
                     break
                 yield item

@@ -283,13 +283,28 @@ def create_agent_node(
             )
             effective_system = f"{effective_system}\n\n{task_directive}".strip()
 
-        messages = _drop_dangling_tool_call_messages(messages)
-
-        if effective_system:
-            if messages and isinstance(messages[0], SystemMessage):
-                messages = [SystemMessage(content=effective_system)] + messages[1:]
+        if current_task:
+            # Lean sub-task context: pass only the active sub-task and its own tool messages
+            # so local LLMs stay fast and never get distracted by earlier sub-tasks or old chat memory.
+            subtask_messages = _drop_dangling_tool_call_messages(messages[task_msg_idx:])
+            # Avoid duplicating if subtask_messages already starts with this exact HumanMessage
+            if (
+                subtask_messages
+                and isinstance(subtask_messages[0], HumanMessage)
+                and str(subtask_messages[0].content or "").strip() == str(current_task).strip()
+            ):
+                model_messages = subtask_messages
             else:
-                messages = [SystemMessage(content=effective_system)] + messages
+                model_messages = [HumanMessage(content=str(current_task))] + subtask_messages
+            if effective_system:
+                model_messages = [SystemMessage(content=effective_system)] + model_messages
+        else:
+            model_messages = _drop_dangling_tool_call_messages(messages)
+            if effective_system:
+                if model_messages and isinstance(model_messages[0], SystemMessage):
+                    model_messages = [SystemMessage(content=effective_system)] + model_messages[1:]
+                else:
+                    model_messages = [SystemMessage(content=effective_system)] + model_messages
 
         # The first pass of a turn (or of a new sub-task) must call a tool when tools are mounted.
         # Otherwise the model answers from memory and the graph never records
@@ -302,11 +317,11 @@ def create_agent_node(
                 active_model = model_with_tools
 
         try:
-            response = active_model.invoke(messages)
+            response = active_model.invoke(model_messages)
         except Exception:
             if active_model is model_with_tools:
                 raise
-            response = model_with_tools.invoke(messages)
+            response = model_with_tools.invoke(model_messages)
 
         tool_calls = getattr(response, "tool_calls", None) or []
         updated_plan = list(plan)
