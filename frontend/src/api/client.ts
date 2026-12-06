@@ -10,6 +10,12 @@ import {
   RuleInputPayload,
   OpenAPIPreviewResponse,
   ImportOpenAPISourceOptions,
+  EndpointRuleItem,
+  CreateEndpointRulePayload,
+  TestEndpointRulePayload,
+  TestEndpointRuleResponse,
+  EndpointParameterItem,
+  EndpointDiscoverPathsResponse,
 } from "../types/workspace";
 import { SafetyRule, AuditEventItem, AgentRunItem } from "../types/rules";
 import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
@@ -55,6 +61,17 @@ export async function fetchWorkspaceEndpoints(workspaceId: string): Promise<Endp
 export async function fetchSafetyRules(): Promise<SafetyRule[]> {
   const res = await fetch(`${BASE_URL}/rules`);
   return handleResponse<SafetyRule[]>(res);
+}
+
+export async function deleteSafetyRule(
+  metricKey: string,
+  ruleId: string
+): Promise<{ status: string; metric_key: string; rule_id: string }> {
+  const res = await fetch(
+    `${BASE_URL}/rules/${encodeURIComponent(metricKey)}/${encodeURIComponent(ruleId)}`,
+    { method: "DELETE" }
+  );
+  return handleResponse<{ status: string; metric_key: string; rule_id: string }>(res);
 }
 
 export async function queryAgent(request: AgentQueryRequest): Promise<AgentQueryResponse> {
@@ -207,6 +224,65 @@ export async function importOpenAPISource(
     body: formData,
   });
   return handleResponse<APISourceItem>(res);
+}
+
+export async function fetchEndpointRules(endpointId: string): Promise<EndpointRuleItem[]> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/rules`);
+  return handleResponse<EndpointRuleItem[]>(res);
+}
+
+export async function createEndpointRule(
+  endpointId: string,
+  payload: CreateEndpointRulePayload
+): Promise<EndpointRuleItem> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/rules`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<EndpointRuleItem>(res);
+}
+
+export async function deleteEndpointRule(
+  endpointId: string,
+  mappingId: string
+): Promise<{ status: string; mapping_id: string; source_path: string }> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/rules/${mappingId}`, {
+    method: "DELETE",
+  });
+  return handleResponse<{ status: string; mapping_id: string; source_path: string }>(res);
+}
+
+export async function testEndpointRule(
+  endpointId: string,
+  payload: TestEndpointRulePayload
+): Promise<TestEndpointRuleResponse> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/rules/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<TestEndpointRuleResponse>(res);
+}
+
+export async function fetchEndpointParameters(
+  endpointId: string
+): Promise<EndpointParameterItem[]> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/parameters`);
+  return handleResponse<EndpointParameterItem[]>(res);
+}
+
+export async function discoverEndpointPaths(
+  endpointId: string,
+  parameters: Record<string, unknown> = {},
+  jsonBody?: Record<string, unknown>
+): Promise<EndpointDiscoverPathsResponse> {
+  const res = await fetch(`${BASE_URL}/endpoints/${endpointId}/discover-paths`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ parameters, json_body: jsonBody }),
+  });
+  return handleResponse<EndpointDiscoverPathsResponse>(res);
 }
 
 

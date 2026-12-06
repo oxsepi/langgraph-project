@@ -159,6 +159,84 @@ export interface ImportOpenAPISourceOptions {
   secret_value?: string;
 }
 
+export interface EndpointRuleItem {
+  rule_id: string;
+  mapping_id: string;
+  endpoint_id: string;
+  endpoint_version_id: string;
+  metric_definition_id: string;
+  metric_key: string;
+  name: string;
+  source_path: string;
+  operator: string;
+  threshold: unknown;
+  severity: "INFO" | "WARNING" | "CRITICAL" | string;
+  message: string;
+  unit?: string | null;
+  source_unit?: string | null;
+  when_path?: string | null;
+  when_equals?: unknown;
+  is_active: boolean;
+}
+
+export interface CreateEndpointRulePayload {
+  source_path: string;
+  operator: string;
+  threshold: unknown;
+  severity: "INFO" | "WARNING" | "CRITICAL";
+  message: string;
+  name?: string;
+  metric_key?: string;
+  unit?: string;
+  source_unit?: string;
+  when_path?: string;
+  when_equals?: unknown;
+}
+
+export interface TestEndpointRulePayload {
+  sample_payload: unknown;
+  source_path: string;
+  operator: string;
+  threshold: unknown;
+  severity: "INFO" | "WARNING" | "CRITICAL";
+  message: string;
+  unit?: string;
+  source_unit?: string;
+  when_path?: string;
+  when_equals?: unknown;
+}
+
+export interface TestEndpointRuleResponse {
+  extracted_raw_value: unknown;
+  evaluated_value: unknown;
+  unit?: string | null;
+  triggered: boolean;
+  severity: string;
+  message?: string | null;
+  error?: string | null;
+}
+
+export interface EndpointParameterItem {
+  name: string;
+  location: string;
+  data_type: string;
+  is_required: boolean;
+  default_value?: unknown;
+  description?: string | null;
+}
+
+export interface DiscoveredPathItem {
+  path: string;
+  value_type: string;
+  sample_value: unknown;
+}
+
+export interface EndpointDiscoverPathsResponse {
+  sample_payload: unknown;
+  paths: DiscoveredPathItem[];
+  error?: string | null;
+}
+
 
 export interface HealthStatus {
   status: "healthy" | "degraded" | "unhealthy";

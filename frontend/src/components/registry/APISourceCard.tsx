@@ -22,6 +22,7 @@ interface APISourceCardProps {
   onAddEndpointClick?: (source: APISourceItem) => void;
   onDeleteClick?: (source: APISourceItem) => Promise<void>;
   onEditEndpoint?: (endpoint: EndpointItem) => void;
+  onManageEndpointRules?: (endpoint: EndpointItem) => void;
   onDeleteEndpoint?: (endpoint: EndpointItem) => void;
   onToggleEndpoint?: (endpoint: EndpointItem, enabled: boolean) => Promise<void>;
 }
@@ -32,6 +33,7 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
   onAddEndpointClick,
   onDeleteClick,
   onEditEndpoint,
+  onManageEndpointRules,
   onDeleteEndpoint,
   onToggleEndpoint,
 }) => {
@@ -373,6 +375,17 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
                               <span className="text-[9px] font-mono text-gray-500 hidden sm:inline-block mr-1">
                                 DISABLED
                               </span>
+                            )}
+
+                            {onManageEndpointRules && (
+                              <button
+                                type="button"
+                                onClick={() => onManageEndpointRules(ep)}
+                                className="p-1.5 rounded hover:bg-amber-500/10 text-gray-400 hover:text-amber-300 transition-colors cursor-pointer"
+                                title="Configure Dynamic Rules"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                              </button>
                             )}
 
                             {onEditEndpoint && (

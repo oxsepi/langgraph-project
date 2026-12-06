@@ -1,15 +1,17 @@
 import React from "react";
-import { AlertTriangle, ShieldAlert, ShieldCheck } from "lucide-react";
+import { AlertTriangle, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { SafetyAlert } from "../../types/rules";
 
 interface SafetyAlertBannerProps {
   alerts: SafetyAlert[];
   hasCriticalViolation: boolean;
+  onDismiss?: () => void;
 }
 
 export const SafetyAlertBanner: React.FC<SafetyAlertBannerProps> = ({
   alerts,
   hasCriticalViolation,
+  onDismiss,
 }) => {
   if (alerts.length === 0 && !hasCriticalViolation) {
     return (
@@ -65,15 +67,28 @@ export const SafetyAlertBanner: React.FC<SafetyAlertBannerProps> = ({
           </div>
         </div>
 
-        <span
-          className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold uppercase ${
-            isCritical
-              ? "bg-red-500/30 text-red-200 border border-red-500/40"
-              : "bg-amber-500/30 text-amber-200 border border-amber-500/40"
-          }`}
-        >
-          {isCritical ? "HALTED / BLOCKED" : "WARNING LEVEL"}
-        </span>
+        <div className="flex items-center space-x-2">
+          <span
+            className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold uppercase ${
+              isCritical
+                ? "bg-red-500/30 text-red-200 border border-red-500/40"
+                : "bg-amber-500/30 text-amber-200 border border-amber-500/40"
+            }`}
+          >
+            {isCritical ? "HALTED / BLOCKED" : "WARNING LEVEL"}
+          </span>
+          {onDismiss && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              title="Clear Alerts"
+              className="flex items-center space-x-1 px-2 py-1 rounded-md text-[10px] font-mono text-gray-300 hover:text-white bg-surface-base/70 hover:bg-surface-base border border-surface-border transition-colors cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Triggered Alerts List */}
