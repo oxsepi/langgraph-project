@@ -55,6 +55,8 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
   const [targetUnit, setTargetUnit] = useState("");
   const [whenPath, setWhenPath] = useState("");
   const [whenEquals, setWhenEquals] = useState("");
+  const [enableTimer, setEnableTimer] = useState(false);
+  const [timerSeconds, setTimerSeconds] = useState("60");
   const [isSaving, setIsSaving] = useState(false);
 
   // Dry-run tester state
@@ -201,6 +203,27 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
       return;
     }
 
+    const buildTypedProbeParams = (): Record<string, unknown> => {
+      const typed: Record<string, unknown> = {};
+      for (const p of endpointParams) {
+        const raw = probeParamValues[p.name];
+        if (raw === undefined || raw.trim() === "") continue;
+        if (p.data_type === "integer") {
+          typed[p.name] = parseInt(raw, 10);
+        } else if (p.data_type === "number") {
+          typed[p.name] = Number(raw);
+        } else if (p.data_type === "boolean") {
+          typed[p.name] = raw.trim().toLowerCase() === "true";
+        } else {
+          typed[p.name] = raw.trim();
+        }
+      }
+      return typed;
+    };
+
+    const parsedInterval = enableTimer ? Math.max(10, parseInt(timerSeconds, 10) || 60) : undefined;
+    const monitorParams = enableTimer ? buildTypedProbeParams() : undefined;
+
     const payload: CreateEndpointRulePayload = {
       source_path: sourcePath.trim(),
       operator,
@@ -211,6 +234,9 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
       unit: targetUnit.trim() || undefined,
       when_path: whenPath.trim() || undefined,
       when_equals: whenPath.trim() ? whenEquals.trim() : undefined,
+      monitor_interval_seconds: parsedInterval,
+      monitor_parameters: monitorParams && Object.keys(monitorParams).length > 0 ? monitorParams : undefined,
+      monitor_enabled: enableTimer,
     };
 
     setIsSaving(true);
@@ -224,6 +250,8 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
       setTargetUnit("");
       setWhenPath("");
       setWhenEquals("");
+      setEnableTimer(false);
+      setTimerSeconds("60");
       setTestResult(null);
       await loadRules();
       onRulesChanged?.();
@@ -312,6 +340,11 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
                         {r.when_path && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30">
                             when {r.when_path} == {String(r.when_equals)}
+                          </span>
+                        )}
+                        {r.monitor_interval_seconds && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                            {r.monitor_enabled ? `Every ${r.monitor_interval_seconds}s` : `Paused (${r.monitor_interval_seconds}s)`}
                           </span>
                         )}
                         {r.source_unit && r.unit && (
@@ -562,6 +595,46 @@ export const EndpointRulesModal: React.FC<EndpointRulesModalProps> = ({
                   placeholder="e.g. BTCUSDT or ETHUSDT"
                   className="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-white text-xs"
                 />
+              </div>
+
+              <div className="sm:col-span-2 p-3 rounded-lg bg-surface-base/70 border border-surface-border space-y-2">
+                <label className="flex items-center space-x-2 cursor-pointer text-xs text-gray-200">
+                  <input
+                    type="checkbox"
+                    checked={enableTimer}
+                    onChange={(e) => setEnableTimer(e.target.checked)}
+                    className="rounded border-surface-border"
+                  />
+                  <span className="font-bold text-emerald-300">
+                    Enable Background Timer Monitoring (Auto-Poll)
+                  </span>
+                </label>
+
+                {enableTimer && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="text-[10px] text-gray-400 uppercase">Interval (sec, min 10):</span>
+                    <input
+                      type="number"
+                      min={10}
+                      value={timerSeconds}
+                      onChange={(e) => setTimerSeconds(e.target.value)}
+                      className="w-24 px-2.5 py-1 rounded bg-surface-base border border-surface-border text-white text-xs"
+                    />
+                    {[30, 60, 300, 900].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setTimerSeconds(String(sec))}
+                        className="px-2 py-1 rounded text-[10px] bg-surface-card border border-surface-border text-gray-300 hover:text-white"
+                      >
+                        {sec < 60 ? `${sec}s` : `${sec / 60}m`}
+                      </button>
+                    ))}
+                    <span className="text-[10px] text-gray-500">
+                      Uses probe parameters above ({Object.keys(probeParamValues).length > 0 ? JSON.stringify(probeParamValues) : "none"})
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="sm:col-span-2">

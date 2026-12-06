@@ -183,6 +183,9 @@ class RuleItemResponse(BaseModel):
     endpoint_operation_key: str | None = None
     when_path: str | None = None
     when_equals: Any = None
+    monitor_interval_seconds: int | None = None
+    monitor_parameters: dict[str, Any] | None = None
+    monitor_enabled: bool = False
 
 
 class AuditEventItemResponse(BaseModel):
@@ -266,6 +269,9 @@ class EndpointRuleCreateRequest(BaseModel):
     source_unit: str | None = Field(default=None, max_length=50)
     when_path: str | None = Field(default=None, max_length=500)
     when_equals: Any = None
+    monitor_interval_seconds: int | None = Field(default=None, ge=10)
+    monitor_parameters: dict[str, Any] | None = None
+    monitor_enabled: bool | None = None
 
 
 class EndpointRuleItemResponse(BaseModel):
@@ -286,6 +292,9 @@ class EndpointRuleItemResponse(BaseModel):
     source_unit: str | None = None
     when_path: str | None = None
     when_equals: Any = None
+    monitor_interval_seconds: int | None = None
+    monitor_parameters: dict[str, Any] | None = None
+    monitor_enabled: bool = False
     is_active: bool = True
 
 
@@ -342,4 +351,18 @@ class EndpointDiscoverPathsResponse(BaseModel):
     sample_payload: Any = None
     paths: list[DiscoveredPathItem] = Field(default_factory=list)
     error: str | None = None
+
+
+class MonitorUpdateRequest(BaseModel):
+    """Update background timer settings for an existing rule."""
+    monitor_enabled: bool | None = None
+    monitor_interval_seconds: int | None = Field(default=None, ge=10)
+    monitor_parameters: dict[str, Any] | None = None
+
+
+class MonitorStatusResponse(BaseModel):
+    """Current background scheduler status, per-rule states, and live triggered alerts."""
+    running: bool
+    rule_states: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    recent_alerts: list[dict[str, Any]] = Field(default_factory=list)
 
