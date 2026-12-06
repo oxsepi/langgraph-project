@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Brain,
   Wrench,
@@ -89,6 +89,13 @@ export const LiveExecutionStepper: React.FC<LiveExecutionStepperProps> = ({
   isStreaming,
 }) => {
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (isStreaming && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
+    }
+  }, [steps.length, isStreaming]);
 
   const toggleExpand = (id: string) => {
     setExpandedSteps((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -135,8 +142,11 @@ export const LiveExecutionStepper: React.FC<LiveExecutionStepperProps> = ({
         )}
       </div>
 
-      {/* Steps Flow */}
-      <div className="flex flex-col space-y-3">
+      {/* Steps Flow (Scrollable) */}
+      <div
+        ref={scrollContainerRef}
+        className="flex flex-col space-y-3 max-h-[420px] overflow-y-auto pr-1.5"
+      >
         {steps.map((step, idx) => {
           const isExpanded = !!expandedSteps[step.id];
           const isLatest = idx === steps.length - 1;
