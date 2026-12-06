@@ -6,8 +6,10 @@ import os
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import urlparse
 import uuid
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 import yaml
@@ -117,7 +119,7 @@ def _resolve_ref(doc: dict[str, Any], obj: Any, seen: set[str] | None = None) ->
 
 
 def _resolve_schema_shallow(doc: dict[str, Any], schema: Any, depth: int = 0) -> Any:
-    """Resolve $ref inside schema properties up to a bounded depth."""
+    """Resolve $ref, allOf, oneOf, and anyOf inside schema objects up to a bounded depth."""
     if depth > 5:
         return schema
     resolved = _resolve_ref(doc, schema)
@@ -125,6 +127,48 @@ def _resolve_schema_shallow(doc: dict[str, Any], schema: Any, depth: int = 0) ->
         return resolved
 
     out = dict(resolved)
+
+    # Merge allOf sub-schemas into a unified object schema
+    if isinstance(out.get("allOf"), list):
+        merged_props: dict[str, Any] = {}
+        merged_required: list[str] = []
+        base_fields: dict[str, Any] = {}
+        for sub in out["allOf"]:
+            sub_res = _resolve_schema_shallow(doc, sub, depth + 1)
+            if not isinstance(sub_res, dict):
+                continue
+            if isinstance(sub_res.get("properties"), dict):
+                merged_props.update(sub_res["properties"])
+            if isinstance(sub_res.get("required"), list):
+                for req_k in sub_res["required"]:
+                    if req_k not in merged_required:
+                        merged_required.append(req_k)
+            for k, v in sub_res.items():
+                if k not in ("properties", "required", "allOf"):
+                    base_fields.setdefault(k, v)
+        out.pop("allOf", None)
+        out = {**base_fields, **out}
+        if merged_props:
+            existing_props = dict(out.get("properties") or {})
+            out["properties"] = {**merged_props, **existing_props}
+            out.setdefault("type", "object")
+        if merged_required:
+            existing_req = list(out.get("required") or [])
+            out["required"] = list(dict.fromkeys([*merged_required, *existing_req]))
+
+    # Flatten oneOf / anyOf by selecting the first non-null branch
+    for union_key in ("oneOf", "anyOf"):
+        if isinstance(out.get(union_key), list):
+            chosen: dict[str, Any] | None = None
+            for branch in out[union_key]:
+                b_res = _resolve_schema_shallow(doc, branch, depth + 1)
+                if isinstance(b_res, dict) and b_res.get("type") != "null":
+                    chosen = b_res
+                    break
+            out.pop(union_key, None)
+            if chosen:
+                out = {**chosen, **out}
+
     if isinstance(out.get("properties"), dict):
         out["properties"] = {
             k: _resolve_schema_shallow(doc, v, depth + 1)
@@ -209,8 +253,279 @@ def _extract_auth(doc: dict[str, Any]) -> ParsedAuthSpec:
     return ParsedAuthSpec(auth_type="none")
 
 
+def _infer_json_schema_from_sample(sample: Any) -> dict[str, Any]:
+    """Infer a lightweight JSON Schema object from a sample JSON request body."""
+    if isinstance(sample, dict):
+        props: dict[str, Any] = {}
+        for k, v in sample.items():
+            if isinstance(v, bool):
+                props[str(k)] = {"type": "boolean"}
+            elif isinstance(v, int):
+                props[str(k)] = {"type": "integer"}
+            elif isinstance(v, float):
+                props[str(k)] = {"type": "number"}
+            elif isinstance(v, list):
+                props[str(k)] = {"type": "array"}
+            elif isinstance(v, dict):
+                props[str(k)] = {"type": "object"}
+            else:
+                props[str(k)] = {"type": "string"}
+        return {"type": "object", "properties": props}
+    return {"type": "object"}
+
+
+def _extract_postman_auth(auth_obj: Any, source_name: str) -> ParsedAuthSpec:
+    if not isinstance(auth_obj, dict):
+        return ParsedAuthSpec(auth_type="none")
+    atype = str(auth_obj.get("type", "")).lower()
+    if atype == "bearer":
+        return ParsedAuthSpec(
+            auth_type="bearer",
+            secret_ref=f"{_sanitize_operation_key(source_name).upper()}_TOKEN",
+        )
+    if atype == "apikey":
+        entries = auth_obj.get("apikey")
+        kv: dict[str, str] = {}
+        if isinstance(entries, list):
+            for e in entries:
+                if isinstance(e, dict) and e.get("key"):
+                    kv[str(e["key"])] = str(e.get("value") or "")
+        placement = "query" if kv.get("in", "").lower() == "query" else "header"
+        key_name = kv.get("key") or ("api_key" if placement == "query" else "X-API-Key")
+        return ParsedAuthSpec(
+            auth_type="api_key",
+            header_name=key_name if placement == "header" else "X-API-Key",
+            param_name=key_name if placement == "query" else "api_key",
+            placement=placement,
+            secret_ref=f"{_sanitize_operation_key(source_name).upper()}_KEY",
+        )
+    return ParsedAuthSpec(auth_type="none")
+
+
+def _parse_postman_collection(doc: dict[str, Any], filename: str | None = None) -> ParsedOpenAPISpec:
+    """Convert a Postman Collection v2.0/v2.1 JSON object into ParsedOpenAPISpec."""
+    info = doc.get("info") if isinstance(doc.get("info"), dict) else {}
+    source_name = str(info.get("name") or (Path(filename).stem if filename else "Postman Collection")).strip()[:150]
+    description = str(info.get("description")).strip() if info.get("description") else None
+
+    variables: dict[str, str] = {}
+    if isinstance(doc.get("variable"), list):
+        for var in doc["variable"]:
+            if isinstance(var, dict) and var.get("key"):
+                variables[str(var["key"])] = str(var.get("value") or "")
+
+    def _substitute_vars(text: str) -> str:
+        out = text
+        for vk, vv in variables.items():
+            if vv:
+                out = out.replace(f"{{{{{vk}}}}}", vv)
+        return out
+
+    warnings: list[str] = []
+    auth = _extract_postman_auth(doc.get("auth"), source_name)
+    endpoints: list[ParsedEndpointSpec] = []
+    used_op_keys: set[str] = set()
+    detected_base_url = ""
+
+    def _walk_items(items: list[Any], folder_prefix: str = "") -> None:
+        nonlocal detected_base_url, auth
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            if isinstance(entry.get("item"), list):
+                sub_name = str(entry.get("name") or "").strip()
+                next_prefix = f"{folder_prefix}_{sub_name}" if folder_prefix else sub_name
+                _walk_items(entry["item"], next_prefix)
+                continue
+
+            req = entry.get("request")
+            if not isinstance(req, dict):
+                continue
+
+            method = str(req.get("method") or "GET").strip().upper()
+            if method.lower() not in SUPPORTED_HTTP_METHODS:
+                continue
+
+            if auth.auth_type == "none" and isinstance(req.get("auth"), dict):
+                auth = _extract_postman_auth(req.get("auth"), source_name)
+
+            raw_url_obj = req.get("url")
+            raw_url = ""
+            query_items: list[Any] = []
+            path_vars: list[Any] = []
+            if isinstance(raw_url_obj, str):
+                raw_url = _substitute_vars(raw_url_obj.strip())
+            elif isinstance(raw_url_obj, dict):
+                raw_url = _substitute_vars(str(raw_url_obj.get("raw") or "").strip())
+                if not raw_url:
+                    proto = str(raw_url_obj.get("protocol") or "https")
+                    host = raw_url_obj.get("host")
+                    host_str = ".".join(host) if isinstance(host, list) else str(host or "")
+                    path_list = raw_url_obj.get("path")
+                    path_part = "/".join(path_list) if isinstance(path_list, list) else str(path_list or "")
+                    raw_url = _substitute_vars(f"{proto}://{host_str}/{path_part}")
+                if isinstance(raw_url_obj.get("query"), list):
+                    query_items = raw_url_obj["query"]
+                if isinstance(raw_url_obj.get("variable"), list):
+                    path_vars = raw_url_obj["variable"]
+
+            parsed_url = urlparse(raw_url)
+            if parsed_url.scheme and parsed_url.netloc and not detected_base_url:
+                detected_base_url = f"{parsed_url.scheme}://{parsed_url.netloc}".rstrip("/")
+
+            path_str = parsed_url.path or "/"
+            # Convert Postman :param segments into OpenAPI {param} syntax
+            path_str = re.sub(r":([a-zA-Z0-9_]+)", r"{\1}", path_str)
+            if not path_str.startswith("/"):
+                path_str = f"/{path_str}"
+
+            item_name = str(entry.get("name") or f"{method}_{path_str}").strip()[:150]
+            base_op_key = _sanitize_operation_key(item_name)
+            op_key = base_op_key
+            suffix = 2
+            while op_key in used_op_keys:
+                op_key = f"{base_op_key[:95]}_{suffix}"
+                suffix += 1
+            used_op_keys.add(op_key)
+
+            params: list[ParsedParameterSpec] = []
+            seen_params: set[tuple[str, str]] = set()
+
+            # Path variables from :param or {param}
+            for pv in path_vars:
+                if isinstance(pv, dict) and pv.get("key"):
+                    pname = str(pv["key"]).strip()[:150]
+                    if ("path", pname) not in seen_params:
+                        seen_params.add(("path", pname))
+                        params.append(
+                            ParsedParameterSpec(
+                                name=pname,
+                                location="path",
+                                data_type="string",
+                                is_required=True,
+                                default_value=pv.get("value"),
+                                description=str(pv.get("description")).strip() if pv.get("description") else None,
+                            )
+                        )
+            for match in re.findall(r"\{([a-zA-Z0-9_]+)\}", path_str):
+                if ("path", match) not in seen_params:
+                    seen_params.add(("path", match))
+                    params.append(
+                        ParsedParameterSpec(
+                            name=match,
+                            location="path",
+                            data_type="string",
+                            is_required=True,
+                        )
+                    )
+
+            # Query params
+            for qp in query_items:
+                if not isinstance(qp, dict) or qp.get("disabled") or not qp.get("key"):
+                    continue
+                qname = str(qp["key"]).strip()[:150]
+                if ("query", qname) not in seen_params:
+                    seen_params.add(("query", qname))
+                    params.append(
+                        ParsedParameterSpec(
+                            name=qname,
+                            location="query",
+                            data_type="string",
+                            is_required=False,
+                            default_value=qp.get("value"),
+                            description=str(qp.get("description")).strip() if qp.get("description") else None,
+                        )
+                    )
+
+            # Headers (skip standard auth/content-type headers)
+            if isinstance(req.get("header"), list):
+                for hdr in req["header"]:
+                    if not isinstance(hdr, dict) or hdr.get("disabled") or not hdr.get("key"):
+                        continue
+                    hname = str(hdr["key"]).strip()[:150]
+                    if hname.lower() in ("authorization", "content-type", "accept"):
+                        continue
+                    if ("header", hname) not in seen_params:
+                        seen_params.add(("header", hname))
+                        params.append(
+                            ParsedParameterSpec(
+                                name=hname,
+                                location="header",
+                                data_type="string",
+                                is_required=False,
+                                default_value=hdr.get("value"),
+                            )
+                        )
+
+            # Request body (raw JSON)
+            request_body_schema: dict[str, Any] | None = None
+            body = req.get("body")
+            if isinstance(body, dict) and body.get("mode") == "raw" and isinstance(body.get("raw"), str):
+                try:
+                    sample_json = json.loads(body["raw"])
+                    request_body_schema = _infer_json_schema_from_sample(sample_json)
+                except Exception:
+                    request_body_schema = {"type": "object"}
+
+            op_desc = str(req.get("description") or f"{method} {path_str}").strip()
+            endpoints.append(
+                ParsedEndpointSpec(
+                    operation_key=op_key,
+                    name=item_name,
+                    http_method=method,
+                    path=path_str,
+                    description=op_desc,
+                    parameters=params,
+                    request_body_schema=request_body_schema,
+                )
+            )
+
+    _walk_items(doc.get("item") or [])
+    if not endpoints:
+        raise OpenAPIImportError("No supported HTTP requests found in Postman Collection.")
+    if not detected_base_url:
+        warnings.append("No base URL could be inferred from Postman requests; provide base_url before importing.")
+
+    return ParsedOpenAPISpec(
+        spec_version="postman:v2.1",
+        source_name=source_name,
+        version="v1",
+        description=description,
+        base_url=detected_base_url,
+        auth=auth,
+        endpoints=endpoints,
+        warnings=warnings,
+    )
+
+
 class OpenAPIImportService:
-    """Modular parser and importer converting OpenAPI/Swagger files into internal API registry models."""
+    """Modular parser and importer converting OpenAPI, Swagger, and Postman files/URLs into registry models."""
+
+    @staticmethod
+    def fetch_spec_from_url(
+        url: str,
+        *,
+        timeout_seconds: float = 15.0,
+        max_bytes: int = 5_000_000,
+    ) -> ParsedOpenAPISpec:
+        """Download an OpenAPI/Swagger/Postman specification from an HTTP(S) URL and parse it."""
+        clean_url = url.strip()
+        parsed_u = urlparse(clean_url)
+        if parsed_u.scheme not in ("http", "https") or not parsed_u.netloc:
+            raise OpenAPIImportError("Specification URL must start with http:// or https://.")
+
+        try:
+            resp = httpx.get(clean_url, timeout=timeout_seconds, follow_redirects=True)
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise OpenAPIImportError(f"Failed to fetch specification from URL: {exc}") from exc
+
+        raw_bytes = resp.content
+        if len(raw_bytes) > max_bytes:
+            raise OpenAPIImportError(f"Specification exceeds maximum allowed size ({max_bytes} bytes).")
+
+        filename = Path(parsed_u.path).name or "remote_spec.json"
+        return OpenAPIImportService.parse_spec_bytes(raw_bytes, filename=filename)
 
     @staticmethod
     def parse_spec_bytes(raw_bytes: bytes, filename: str | None = None) -> ParsedOpenAPISpec:
@@ -241,6 +556,10 @@ class OpenAPIImportService:
 
         if not isinstance(doc, dict):
             raise OpenAPIImportError("Specification root must be a JSON/YAML object.")
+
+        # Auto-detect Postman Collection v2.0 / v2.1 JSON
+        if isinstance(doc.get("item"), list) and "openapi" not in doc and "swagger" not in doc:
+            return _parse_postman_collection(doc, filename=filename)
 
         if "openapi" in doc:
             spec_version = f"openapi:{doc['openapi']}"

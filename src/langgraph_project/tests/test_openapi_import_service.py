@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import io
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import uuid
 
 from fastapi import UploadFile
@@ -297,3 +297,133 @@ def test_import_preview_and_commit_api_endpoints():
     )
     assert import_data.name == "Geo API Custom"
     assert import_data.endpoints_count == 1
+
+
+def test_parse_openapi3_resolves_allof_and_oneof_schemas():
+    spec = {
+        "openapi": "3.1.0",
+        "info": {"title": "Composed API", "version": "1.0"},
+        "servers": [{"url": "https://composed.example.com"}],
+        "components": {
+            "schemas": {
+                "Base": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]},
+                "Payload": {
+                    "allOf": [
+                        {"$ref": "#/components/schemas/Base"},
+                        {
+                            "type": "object",
+                            "properties": {
+                                "score": {"oneOf": [{"type": "null"}, {"type": "number"}]}
+                            },
+                            "required": ["score"],
+                        },
+                    ]
+                },
+            }
+        },
+        "paths": {
+            "/items": {
+                "post": {
+                    "operationId": "create_item",
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/Payload"}
+                            }
+                        }
+                    },
+                    "responses": {"200": {"description": "OK"}},
+                }
+            }
+        },
+    }
+    parsed = OpenAPIImportService.parse_spec_bytes(json.dumps(spec).encode("utf-8"), "composed.json")
+    rb = parsed.endpoints[0].request_body_schema
+    assert rb is not None
+    assert "id" in rb["properties"]
+    assert "score" in rb["properties"]
+    assert rb["properties"]["score"]["type"] == "number"
+    assert set(rb["required"]) == {"id", "score"}
+
+
+def test_parse_postman_collection_v21_nested_folders_params_and_auth():
+    postman = {
+        "info": {
+            "name": "Market Data Postman",
+            "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+        },
+        "variable": [{"key": "base_url", "value": "https://market.example.com"}],
+        "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "secret"}]},
+        "item": [
+            {
+                "name": "Prices",
+                "item": [
+                    {
+                        "name": "Get Ticker Price",
+                        "request": {
+                            "method": "GET",
+                            "url": {
+                                "raw": "{{base_url}}/v1/assets/:asset_id/price?currency=USD",
+                                "query": [{"key": "currency", "value": "USD"}],
+                                "variable": [{"key": "asset_id", "value": "btc"}],
+                            },
+                        },
+                    },
+                    {
+                        "name": "Create Alert",
+                        "request": {
+                            "method": "POST",
+                            "url": "{{base_url}}/v1/alerts",
+                            "body": {"mode": "raw", "raw": '{"symbol": "BTC", "limit": 50000}'},
+                        },
+                    },
+                ],
+            }
+        ],
+    }
+
+    parsed = OpenAPIImportService.parse_spec_bytes(
+        json.dumps(postman).encode("utf-8"),
+        filename="market.postman_collection.json",
+    )
+    assert parsed.spec_version == "postman:v2.1"
+    assert parsed.base_url == "https://market.example.com"
+    assert parsed.auth.auth_type == "bearer"
+    assert len(parsed.endpoints) == 2
+
+    ep0 = parsed.endpoints[0]
+    assert ep0.path == "/v1/assets/{asset_id}/price"
+    assert {(p.location, p.name) for p in ep0.parameters} == {
+        ("path", "asset_id"),
+        ("query", "currency"),
+    }
+
+    ep1 = parsed.endpoints[1]
+    assert ep1.http_method == "POST"
+    assert ep1.request_body_schema is not None
+    assert ep1.request_body_schema["properties"]["limit"]["type"] == "integer"
+
+
+def test_fetch_spec_from_url_and_routes_registered():
+    schema = app.openapi()
+    assert "/api/workspaces/{workspace_id}/sources/import/preview-url" in schema["paths"]
+    assert "/api/workspaces/{workspace_id}/sources/import-url" in schema["paths"]
+
+    remote_spec = json.dumps({
+        "openapi": "3.0.0",
+        "info": {"title": "Remote API", "version": "1.0"},
+        "servers": [{"url": "https://remote.example.com"}],
+        "paths": {"/ping": {"get": {"operationId": "ping", "responses": {"200": {"description": "OK"}}}}},
+    }).encode("utf-8")
+
+    mock_resp = MagicMock()
+    mock_resp.content = remote_spec
+    mock_resp.raise_for_status.return_value = None
+
+    with patch("langgraph_project.application.openapi_import_service.httpx.get", return_value=mock_resp):
+        parsed = OpenAPIImportService.fetch_spec_from_url("https://remote.example.com/openapi.json")
+        assert parsed.source_name == "Remote API"
+        assert parsed.endpoints[0].operation_key == "ping"
+
+    with pytest.raises(OpenAPIImportError, match="http:// or https://"):
+        OpenAPIImportService.fetch_spec_from_url("file:///etc/passwd")
