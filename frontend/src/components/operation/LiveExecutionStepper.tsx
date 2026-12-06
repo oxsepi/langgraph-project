@@ -17,12 +17,23 @@ import {
 } from "lucide-react";
 import { SafetyAlert } from "../../types/rules";
 import { PlanItem } from "../../types/agent";
-import { ExecutionGraphNode } from "./InteractiveExecutionGraph";
+
+export type ExecutionStepType =
+  | "start"
+  | "context"
+  | "agent"
+  | "plan"
+  | "tool_call"
+  | "tool_result"
+  | "guard"
+  | "ai_thought"
+  | "completed"
+  | "error";
 
 export interface ExecutionTraceStep {
   id: string;
   index: number;
-  type: ExecutionGraphNode["type"];
+  type: ExecutionStepType;
   status?: "running" | "completed" | "error";
   title: string;
   subtitle?: string;
@@ -35,8 +46,11 @@ export interface ExecutionTraceStep {
   timestamp: string;
   startedAtMs?: number;
   durationMs?: number;
+  round?: number;
   plan?: PlanItem[];
 }
+
+export type ExecutionGraphNode = ExecutionTraceStep;
 
 interface LiveExecutionStepperProps {
   steps: ExecutionTraceStep[];

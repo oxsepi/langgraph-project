@@ -5,9 +5,9 @@ import { Navbar, TabType } from "./components/layout/Navbar";
 import { PromptConsole } from "./components/operation/PromptConsole";
 import { SafetyAlertBanner } from "./components/operation/SafetyAlertBanner";
 import {
+  LiveExecutionStepper,
   ExecutionGraphNode,
-} from "./components/operation/InteractiveExecutionGraph";
-import { LiveExecutionStepper } from "./components/operation/LiveExecutionStepper";
+} from "./components/operation/LiveExecutionStepper";
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
 import { AgentPersonaCard } from "./components/operation/AgentPersonaCard";
 import { AddEndpointModal } from "./components/registry/AddEndpointModal";
