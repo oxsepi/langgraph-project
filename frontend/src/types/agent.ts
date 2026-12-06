@@ -10,9 +10,10 @@ export interface AgentStep {
 
 export interface PlanItem {
   id: number;
-  tool: string;
+  description?: string;
+  tool?: string;
   args?: Record<string, unknown>;
-  status: "planned" | "executing" | "completed" | "failed";
+  status: "pending" | "planned" | "executing" | "completed" | "failed";
 }
 
 export interface AgentQueryRequest {
@@ -50,7 +51,7 @@ export interface ContextLoadedEvent {
 
 export interface NodeStartedEvent {
   event: "node_started";
-  node: "agent" | "tools" | "process_and_guard";
+  node: "planner" | "agent" | "tools" | "process_and_guard" | "synthesizer";
   round?: number;
   stage: string;
   title: string;

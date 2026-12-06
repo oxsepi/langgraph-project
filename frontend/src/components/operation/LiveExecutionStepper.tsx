@@ -281,18 +281,21 @@ export const LiveExecutionStepper: React.FC<LiveExecutionStepperProps> = ({
                         {step.plan.map((p) => (
                           <div
                             key={p.id}
-                            className="p-2 rounded bg-surface-base border border-surface-border text-[11px] flex items-center justify-between text-gray-300"
+                            className="p-2 rounded bg-surface-base border border-surface-border text-[11px] flex items-center justify-between gap-2 text-gray-300"
                           >
-                            <span>
-                              #{p.id} {p.tool}({JSON.stringify(p.args || {})})
+                            <span className="truncate">
+                              #{p.id}{" "}
+                              {p.description
+                                ? `${p.description}${p.tool ? ` → ${p.tool}` : ""}`
+                                : `${p.tool || "task"}(${JSON.stringify(p.args || {})})`}
                             </span>
                             <span
                               className={
                                 p.status === "completed"
-                                  ? "text-emerald-400"
+                                  ? "text-emerald-400 shrink-0"
                                   : p.status === "executing"
-                                  ? "text-amber-400"
-                                  : "text-gray-400"
+                                  ? "text-amber-400 shrink-0"
+                                  : "text-gray-400 shrink-0"
                               }
                             >
                               {p.status}

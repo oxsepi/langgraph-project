@@ -283,6 +283,7 @@ def execute_agent_query(
             system_prompt=effective_system_prompt,
             rules_by_metric=safety_rules,
             mappings_by_operation=mappings_by_operation,
+            enable_llm_planner=True,
         )
 
         initial_state = {
@@ -290,7 +291,7 @@ def execute_agent_query(
             "workspace_id": request.workspace_id,
         }
 
-        final_state = graph.invoke(initial_state, config={"recursion_limit": 25})
+        final_state = graph.invoke(initial_state, config={"recursion_limit": 40})
     except Exception as exc:
         latency = (time.perf_counter() - start_time) * 1000.0
         save_agent_run_and_audit(
@@ -510,13 +511,13 @@ def generate_agent_events(
     has_critical_violation = False
     last_ai_content = ""
     last_tools_results: list[dict[str, Any]] = []
-    last_plan_count = 0
+    last_plan_snapshot = ""
 
     try:
         for mode, chunk in graph.stream(
             initial_state,
             stream_mode=["updates", "custom"],
-            config={"recursion_limit": 25},
+            config={"recursion_limit": 40},
         ):
             if mode == "custom":
                 if isinstance(chunk, dict):
@@ -529,8 +530,9 @@ def generate_agent_events(
 
                 if "plan" in node_update and node_update["plan"]:
                     plan_items = node_update["plan"]
-                    if len(plan_items) > last_plan_count:
-                        last_plan_count = len(plan_items)
+                    plan_snapshot = json.dumps(plan_items, sort_keys=True, ensure_ascii=False)
+                    if plan_snapshot != last_plan_snapshot:
+                        last_plan_snapshot = plan_snapshot
                         plan_event = {
                             "event": "plan_created",
                             "plan": plan_items,
@@ -706,6 +708,7 @@ def stream_agent_query(
         system_prompt=effective_system_prompt,
         rules_by_metric=safety_rules,
         mappings_by_operation=mappings_by_operation,
+        enable_llm_planner=True,
     )
 
     initial_state = {

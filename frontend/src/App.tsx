@@ -330,7 +330,22 @@ export default function App(): JSX.Element {
                   },
                 ]);
               } else if (event.event === "node_started") {
-                if (event.node === "agent") {
+                if (event.node === "planner") {
+                  setExecutionSteps((prev) => [
+                    ...prev,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "plan",
+                      status: "running",
+                      title: event.title || "Mission Planner",
+                      subtitle: "Decomposing prompt...",
+                      detail: event.detail,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ]);
+                } else if (event.node === "agent" || event.node === "synthesizer") {
                   setExecutionSteps((prev) => [
                     ...prev,
                     {
@@ -338,7 +353,7 @@ export default function App(): JSX.Element {
                       index: stepCounter++,
                       type: "agent",
                       status: "running",
-                      title: event.title || "Agent Reasoning",
+                      title: event.title || (event.node === "synthesizer" ? "Response Synthesizer" : "Agent Reasoning"),
                       subtitle: event.stage === "synthesis" ? "Synthesizing..." : "Planning...",
                       detail: event.detail,
                       round: event.round,
@@ -387,6 +402,7 @@ export default function App(): JSX.Element {
                 }
               } else if (event.event === "plan_created") {
                 setMissionPlan(event.plan);
+                const doneCount = event.plan.filter((p) => p.status === "completed").length;
                 setExecutionSteps((prev) => {
                   const updated = prev.map((s) =>
                     s.type === "agent" && s.status === "running"
@@ -398,6 +414,22 @@ export default function App(): JSX.Element {
                         }
                       : s
                   );
+                  const existingPlanIdx = updated.findIndex((s) => s.type === "plan");
+                  if (existingPlanIdx !== -1) {
+                    const existing = updated[existingPlanIdx];
+                    updated[existingPlanIdx] = {
+                      ...existing,
+                      status: "completed",
+                      title: "Mission Plan",
+                      subtitle: `${doneCount}/${event.plan.length} sub-task(s) completed`,
+                      detail: `${event.plan.length} sub-tasks scheduled for execution.`,
+                      plan: event.plan,
+                      durationMs:
+                        existing.durationMs ??
+                        (existing.startedAtMs !== undefined ? nowMs - existing.startedAtMs : undefined),
+                    };
+                    return updated;
+                  }
                   return [
                     ...updated,
                     {
@@ -406,7 +438,7 @@ export default function App(): JSX.Element {
                       type: "plan",
                       status: "completed",
                       title: "Mission Plan",
-                      subtitle: `${event.plan.length} sub-task(s)`,
+                      subtitle: `${doneCount}/${event.plan.length} sub-task(s) completed`,
                       detail: `${event.plan.length} sub-tasks scheduled for execution.`,
                       plan: event.plan,
                       timestamp: now,

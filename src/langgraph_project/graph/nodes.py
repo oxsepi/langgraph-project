@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable, Sequence
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -25,6 +26,18 @@ def _emit_stream_event(payload: dict[str, Any]) -> None:
         pass
 
 
+def _drop_dangling_tool_call_messages(messages: list[Any]) -> list[Any]:
+    """Remove any AIMessage with tool_calls not followed by a ToolMessage (prevents OpenAI/LM Studio 400)."""
+    cleaned: list[Any] = []
+    for idx, msg in enumerate(messages):
+        if isinstance(msg, AIMessage) and getattr(msg, "tool_calls", None):
+            next_msg = messages[idx + 1] if idx + 1 < len(messages) else None
+            if not isinstance(next_msg, ToolMessage):
+                continue
+        cleaned.append(msg)
+    return cleaned
+
+
 def _current_turn_round(messages: list[Any]) -> int:
     """Count agent reasoning rounds since the latest HumanMessage."""
     rounds = 1
@@ -36,6 +49,163 @@ def _current_turn_round(messages: list[Any]) -> int:
     return rounds
 
 
+_NUMBERED_ITEM_RE = re.compile(r"^\s*(?:[0-9]+|[۰-۹]+)\s*[-.):\]]\s*(.+?)\s*$")
+_BULLET_ITEM_RE = re.compile(r"^\s*[-*•]\s+(.+?)\s*$")
+_MULTI_PART_CUE_RE = re.compile(
+    r"(,|\band\b|\bcompare\b|\bboth\b|\bvs\.?\b|\bversus\b|،| و |مقایسه|هر دو)",
+    re.IGNORECASE,
+)
+
+
+def decompose_prompt_tasks(prompt: str) -> list[str]:
+    """Deterministically split an explicitly multi-part prompt into individual sub-tasks."""
+    text = (prompt or "").strip()
+    if not text:
+        return []
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) >= 2:
+        numbered = [_NUMBERED_ITEM_RE.match(line) for line in lines]
+        if all(numbered):
+            return [m.group(1).strip() for m in numbered if m and m.group(1).strip()]
+
+        bullets = [_BULLET_ITEM_RE.match(line) for line in lines]
+        if all(bullets):
+            return [m.group(1).strip() for m in bullets if m and m.group(1).strip()]
+
+    # Multiple explicit questions separated by '?' or '؟'
+    questions = [q.strip() for q in re.split(r"(?<=[?؟])\s+", text) if q.strip()]
+    if len(questions) >= 2 and all(q.endswith(("?", "؟")) and len(q) >= 4 for q in questions):
+        return questions
+
+    return [text]
+
+
+def _extract_json_string_list(raw_text: str) -> list[str]:
+    """Parse a JSON array of non-empty strings from an LLM response (tolerate code fences)."""
+    cleaned = (raw_text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("[")
+    end = cleaned.rfind("]")
+    if start == -1 or end == -1 or end <= start:
+        return []
+    try:
+        parsed = json.loads(cleaned[start : end + 1])
+    except Exception:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    items = [str(item).strip() for item in parsed if isinstance(item, str) and str(item).strip()]
+    return items[:8]
+
+
+def create_planner_node(
+    model: BaseChatModel,
+    tools: list[BaseTool],
+    *,
+    enable_llm_planner: bool = False,
+) -> Callable[[AgentState], dict[str, Any]]:
+    """Decompose multi-part prompts into an explicit task plan before agent execution."""
+
+    def planner_node(state: AgentState) -> dict[str, Any]:
+        messages = list(state.get("messages", []))
+        latest_prompt = ""
+        for msg in reversed(messages):
+            if isinstance(msg, HumanMessage):
+                latest_prompt = str(msg.content or "").strip()
+                break
+
+        if not latest_prompt or not tools:
+            return {"plan": [], "current_task": None, "current_task_msg_index": len(messages)}
+
+        tasks = decompose_prompt_tasks(latest_prompt)
+
+        if len(tasks) <= 1 and enable_llm_planner and _MULTI_PART_CUE_RE.search(latest_prompt):
+            _emit_stream_event({
+                "event": "node_started",
+                "node": "planner",
+                "stage": "planning",
+                "title": "Mission Planner",
+                "detail": "Analyzing prompt for multi-task decomposition...",
+            })
+            planner_prompt = (
+                "You are a task decomposition planner. "
+                "Break the user's request into independent, concrete sub-tasks if it asks for multiple distinct items, "
+                "entities, or queries. Return ONLY a JSON array of short strings (e.g. [\"Task 1\", \"Task 2\"]). "
+                "If the request is a single task, return a 1-element JSON array."
+            )
+            try:
+                resp = model.invoke([
+                    SystemMessage(content=planner_prompt),
+                    HumanMessage(content=latest_prompt),
+                ])
+                llm_tasks = _extract_json_string_list(str(getattr(resp, "content", "") or ""))
+                if len(llm_tasks) >= 2:
+                    tasks = llm_tasks
+            except Exception:
+                pass
+
+        if len(tasks) < 2:
+            return {"plan": [], "current_task": None, "current_task_msg_index": len(messages)}
+
+        _emit_stream_event({
+            "event": "node_started",
+            "node": "planner",
+            "stage": "planning",
+            "title": "Mission Planner",
+            "detail": f"Decomposed prompt into {len(tasks)} sequential sub-tasks.",
+        })
+
+        plan_items: list[dict[str, Any]] = [
+            {
+                "id": idx,
+                "description": task_text,
+                "tool": "",
+                "status": "executing" if idx == 1 else "pending",
+            }
+            for idx, task_text in enumerate(tasks, start=1)
+        ]
+
+        return {
+            "plan": plan_items,
+            "current_task": tasks[0],
+            "current_task_msg_index": len(messages),
+            "task_results": [],
+        }
+
+    return planner_node
+
+
+def create_advance_plan_node() -> Callable[[AgentState], dict[str, Any]]:
+    """Mark the current sub-task completed and advance to the next pending sub-task."""
+
+    def advance_plan_node(state: AgentState) -> dict[str, Any]:
+        messages = list(state.get("messages", []))
+        plan = [dict(item) for item in (state.get("plan") or [])]
+
+        next_task_desc: str | None = None
+        for item in plan:
+            if item.get("status") == "executing":
+                item["status"] = "completed"
+                break
+
+        for item in plan:
+            if item.get("status") == "pending":
+                item["status"] = "executing"
+                next_task_desc = str(item.get("description") or "")
+                break
+
+        return {
+            "plan": plan,
+            "current_task": next_task_desc,
+            "current_task_msg_index": len(messages),
+        }
+
+    return advance_plan_node
+
+
 def create_agent_node(
     model: BaseChatModel,
     tools: list[BaseTool],
@@ -45,40 +215,83 @@ def create_agent_node(
 
     def agent_node(state: AgentState) -> dict[str, Any]:
         messages = list(state.get("messages", []))
-        plan = state.get("plan") or []
+        plan = [dict(item) for item in (state.get("plan") or [])]
+        current_task = state.get("current_task")
+        task_msg_idx = state.get("current_task_msg_index", 0)
 
-        # Determine whether this pass occurs after tool results in the current turn
+        # Determine whether this pass occurs after tool results in the current task/turn
         has_tool_results = False
-        for m in reversed(messages):
-            if isinstance(m, HumanMessage):
-                break
-            if isinstance(m, ToolMessage):
-                has_tool_results = True
-                break
+        if current_task:
+            for m in messages[task_msg_idx:]:
+                if isinstance(m, ToolMessage):
+                    has_tool_results = True
+                    break
+        else:
+            for m in reversed(messages):
+                if isinstance(m, HumanMessage):
+                    break
+                if isinstance(m, ToolMessage):
+                    has_tool_results = True
+                    break
 
         round_num = _current_turn_round(messages)
+        task_label = ""
+        if current_task and plan:
+            active_idx = next(
+                (i + 1 for i, item in enumerate(plan) if item.get("status") == "executing"),
+                None,
+            )
+            if active_idx is not None:
+                task_label = f" (Task {active_idx}/{len(plan)})"
+
         _emit_stream_event({
             "event": "node_started",
             "node": "agent",
             "round": round_num,
             "stage": "synthesis" if has_tool_results else "planning",
             "title": (
-                f"Agent Synthesis (Round {round_num})"
+                f"Agent Synthesis{task_label or f' (Round {round_num})'}"
                 if has_tool_results
-                else f"Agent Reasoning (Round {round_num})"
+                else f"Agent Reasoning{task_label or f' (Round {round_num})'}"
             ),
             "detail": (
-                "Analyzing tool outputs and synthesizing response..."
-                if has_tool_results
-                else f"Evaluating prompt against {len(tools)} mounted tool(s)..."
+                f"Reviewing tool output for: {current_task}"
+                if (has_tool_results and current_task)
+                else (
+                    f"Executing sub-task: {current_task}"
+                    if current_task
+                    else (
+                        "Analyzing tool outputs and synthesizing response..."
+                        if has_tool_results
+                        else f"Evaluating prompt against {len(tools)} mounted tool(s)..."
+                    )
+                )
             ),
         })
 
-        if system_prompt and system_prompt.strip():
-            if not messages or not isinstance(messages[0], SystemMessage):
-                messages = [SystemMessage(content=system_prompt.strip())] + messages
+        effective_system = system_prompt.strip() if (system_prompt and system_prompt.strip()) else ""
+        if current_task:
+            task_directive = (
+                f"ACTIVE PLAN-AND-SOLVE SUB-TASK{task_label}: {current_task}\n"
+                "Focus ONLY on completing this specific sub-task right now. "
+                + (
+                    "You have received tool output for this sub-task. If another tool is needed for THIS sub-task, call it; "
+                    "otherwise reply briefly with the observed result so the planner can advance to the next sub-task."
+                    if has_tool_results
+                    else "Call the required tool(s) for THIS sub-task now. Do not answer from memory or earlier sub-tasks."
+                )
+            )
+            effective_system = f"{effective_system}\n\n{task_directive}".strip()
 
-        # The first pass of a turn must call a tool when tools are mounted.
+        messages = _drop_dangling_tool_call_messages(messages)
+
+        if effective_system:
+            if messages and isinstance(messages[0], SystemMessage):
+                messages = [SystemMessage(content=effective_system)] + messages[1:]
+            else:
+                messages = [SystemMessage(content=effective_system)] + messages
+
+        # The first pass of a turn (or of a new sub-task) must call a tool when tools are mounted.
         # Otherwise the model answers from memory and the graph never records
         # a tool call or a returned payload.
         active_model = model_with_tools
@@ -97,7 +310,15 @@ def create_agent_node(
 
         tool_calls = getattr(response, "tool_calls", None) or []
         updated_plan = list(plan)
-        if tool_calls:
+        if current_task and updated_plan:
+            # In Plan-and-Solve mode, attach tool metadata to the active executing task
+            if tool_calls:
+                for item in updated_plan:
+                    if item.get("status") == "executing":
+                        item["tool"] = tool_calls[0].get("name") or item.get("tool", "")
+                        item["args"] = tool_calls[0].get("args") or item.get("args") or {}
+                        break
+        elif tool_calls:
             for idx, tc in enumerate(tool_calls, start=len(updated_plan) + 1):
                 updated_plan.append({
                     "id": idx,

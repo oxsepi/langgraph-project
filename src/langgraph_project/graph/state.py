@@ -24,3 +24,4 @@ class AgentState(TypedDict, total=False):
     plan: list[dict[str, Any]]
     task_results: list[dict[str, Any]]
     current_task: str | None
+    current_task_msg_index: int

@@ -51,11 +51,15 @@ def _has_tool_messages_in_current_turn(messages: list[Any]) -> bool:
     return False
 
 
-def route_agent_output(state: AgentState) -> Literal["tools", "synthesizer", "__end__"]:
-    """Route workflow to tools, synthesizer, or finish, protecting against infinite tool loops."""
+def route_agent_output(state: AgentState) -> Literal["tools", "advance_plan", "synthesizer", "__end__"]:
+    """Route workflow to tools, next plan sub-task, synthesizer, or finish, protecting against infinite loops."""
     messages = state.get("messages")
     if not messages:
         return END
+
+    plan = state.get("plan") or []
+    has_pending_tasks = any(item.get("status") == "pending" for item in plan)
+    in_plan_mode = bool(state.get("current_task"))
 
     last_message = messages[-1]
     if isinstance(last_message, AIMessage) and getattr(last_message, "tool_calls", None):
@@ -63,7 +67,7 @@ def route_agent_output(state: AgentState) -> Literal["tools", "synthesizer", "__
 
         # 1. Break infinite cycles for repeated identical or non-retryable failing calls
         if is_repeated_failing_call(messages[:-1], tool_calls):
-            return "synthesizer"
+            return "advance_plan" if has_pending_tasks else "synthesizer"
 
         # 2. Safety upper bound on total tool steps in a single mission
         ai_tool_messages_count = sum(
@@ -74,7 +78,13 @@ def route_agent_output(state: AgentState) -> Literal["tools", "synthesizer", "__
 
         return "tools"
 
-    # 3. If the agent returned an empty message after tool calls, let synthesizer produce the final summary
+    # 3. In Plan-and-Solve mode, advance through all pending sub-tasks before final synthesis
+    if in_plan_mode:
+        if has_pending_tasks:
+            return "advance_plan"
+        return "synthesizer"
+
+    # 4. If the agent returned an empty message after tool calls, let synthesizer produce the final summary
     if isinstance(last_message, AIMessage):
         content_text = str(last_message.content or "").strip()
         if not content_text and _has_tool_messages_in_current_turn(messages):
