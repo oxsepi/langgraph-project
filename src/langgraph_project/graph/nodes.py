@@ -75,7 +75,22 @@ def create_agent_node(
             if not messages or not isinstance(messages[0], SystemMessage):
                 messages = [SystemMessage(content=system_prompt.strip())] + messages
 
-        response = model_with_tools.invoke(messages)
+        # The first pass of a turn must call a tool when tools are mounted.
+        # Otherwise the model answers from memory and the graph never records
+        # a tool call or a returned payload.
+        active_model = model_with_tools
+        if tools and not has_tool_results:
+            try:
+                active_model = model.bind_tools(tools, tool_choice="required")
+            except TypeError:
+                active_model = model_with_tools
+
+        try:
+            response = active_model.invoke(messages)
+        except Exception:
+            if active_model is model_with_tools:
+                raise
+            response = model_with_tools.invoke(messages)
 
         tool_calls = getattr(response, "tool_calls", None) or []
         updated_plan = list(plan)

@@ -67,6 +67,10 @@ export async function streamAgentQuery(
           try {
             const parsedEvent = JSON.parse(dataStr) as AgentStreamEvent;
             callbacks.onEvent(parsedEvent);
+            // Let the browser paint this stage before the next SSE line is applied.
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => resolve());
+            });
           } catch (parseErr) {
             console.warn("Failed to parse SSE data line:", dataStr, parseErr);
           }

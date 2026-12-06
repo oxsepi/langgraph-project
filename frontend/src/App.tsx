@@ -7,13 +7,14 @@ import { SafetyAlertBanner } from "./components/operation/SafetyAlertBanner";
 import {
   ExecutionGraphNode,
 } from "./components/operation/InteractiveExecutionGraph";
-import { LiveExecutionGraph } from "./components/operation/LiveExecutionGraph";
+import { LiveExecutionStepper } from "./components/operation/LiveExecutionStepper";
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
 import { AgentPersonaCard } from "./components/operation/AgentPersonaCard";
 import { AddEndpointModal } from "./components/registry/AddEndpointModal";
 import { EditEndpointModal } from "./components/registry/EditEndpointModal";
 import { APISourceCard } from "./components/registry/APISourceCard";
 import { RegisterSourceModal } from "./components/registry/RegisterSourceModal";
+import { ImportOpenAPIModal } from "./components/registry/ImportOpenAPIModal";
 import { AuditTable } from "./components/audit/AuditTable";
 import {
   HealthStatus,
@@ -23,6 +24,7 @@ import {
   UpdateEndpointPayload,
   APISourceItem,
   CreateAPISourcePayload,
+  ImportOpenAPISourceOptions,
 } from "./types/workspace";
 import { SafetyRule, SafetyAlert, AuditEventItem, AgentRunItem } from "./types/rules";
 import { AgentStreamEvent, PlanItem } from "./types/agent";
@@ -35,6 +37,8 @@ import {
   createWorkspaceEndpoint,
   createSourceEndpoint,
   createWorkspaceSource,
+  previewOpenAPISourceImport,
+  importOpenAPISource,
   deleteAPISource,
   deleteEndpoint,
   updateEndpoint,
@@ -43,7 +47,7 @@ import {
   fetchAgentRuns,
 } from "./api/client";
 import { streamAgentQuery } from "./api/stream";
-import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key } from "lucide-react";
+import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key, Upload } from "lucide-react";
 
 export default function App(): JSX.Element {
   const [activeTab, setActiveTab] = useState<TabType>("operation");
@@ -61,6 +65,7 @@ export default function App(): JSX.Element {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [targetAddEndpointSource, setTargetAddEndpointSource] = useState<APISourceItem | null>(null);
   const [isRegisterSourceModalOpen, setIsRegisterSourceModalOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingEndpoint, setEditingEndpoint] = useState<EndpointItem | null>(null);
 
@@ -222,8 +227,22 @@ export default function App(): JSX.Element {
   const handleExecuteQuery = async () => {
     if (!prompt.trim() || !selectedWorkspaceId || isStreaming) return;
 
-    // Reset previous execution state
-    setExecutionSteps([]);
+    // Keep the canvas mounted. An empty step list swaps the graph for a
+    // placeholder, so the run looks frozen until the response finally arrives.
+    const dispatchedAt = new Date().toLocaleTimeString();
+    setExecutionSteps([
+      {
+        id: `step-dispatch-${Date.now()}`,
+        index: 1,
+        type: "start",
+        status: "running",
+        title: "Directive Input",
+        subtitle: "Waiting for the graph...",
+        detail: `Prompt dispatched: "${prompt}"`,
+        timestamp: dispatchedAt,
+        startedAtMs: performance.now(),
+      },
+    ]);
     setMissionPlan([]);
     setFinalResponse("");
     setAlerts([]);
@@ -233,7 +252,7 @@ export default function App(): JSX.Element {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    let stepCounter = 1;
+    let stepCounter = 2;
 
     try {
       await streamAgentQuery(
@@ -247,20 +266,9 @@ export default function App(): JSX.Element {
             // re-render so every LangGraph stage updates live as it executes.
             flushSync(() => {
               if (event.event === "start") {
-                setExecutionSteps((prev) => [
-                  ...prev,
-                  {
-                    id: `step-${Date.now()}-${stepCounter}`,
-                    index: stepCounter++,
-                    type: "start",
-                    status: "completed",
-                    title: "Directive Input",
-                    subtitle: event.prompt.length > 36 ? `${event.prompt.slice(0, 36)}...` : event.prompt,
-                    detail: `Prompt dispatched: "${event.prompt}"`,
-                    timestamp: now,
-                    startedAtMs: nowMs,
-                  },
-                ]);
+                // The prompt is already in the console. Drop the placeholder
+                // as soon as the stream is alive so it is not a graph stage.
+                setExecutionSteps((prev) => prev.filter((s) => s.type !== "start"));
               } else if (event.event === "context_loaded") {
                 const summaryParts = [
                   `${event.tools_count} tools`,
@@ -268,7 +276,7 @@ export default function App(): JSX.Element {
                   `${event.rules_count} rules`,
                 ];
                 setExecutionSteps((prev) => [
-                  ...prev,
+                  ...prev.filter((s) => s.type !== "start"),
                   {
                     id: `step-${Date.now()}-${stepCounter}`,
                     index: stepCounter++,
@@ -308,6 +316,29 @@ export default function App(): JSX.Element {
                       startedAtMs: nowMs,
                     },
                   ]);
+                } else if (event.node === "tools") {
+                  const toolNames = (event.tools ?? []).filter((name): name is string => Boolean(name));
+                  setExecutionSteps((prev) => {
+                    const next = [...prev];
+                    for (const name of toolNames) {
+                      const alreadyThere = next.some(
+                        (s) => s.type === "tool_call" && s.toolName === name && s.status === "running"
+                      );
+                      if (alreadyThere) continue;
+                      next.push({
+                        id: `step-${Date.now()}-${stepCounter}`,
+                        index: stepCounter++,
+                        type: "tool_call",
+                        status: "running",
+                        title: `Tool call: ${name}`,
+                        toolName: name,
+                        subtitle: "Waiting to dispatch...",
+                        timestamp: now,
+                        startedAtMs: nowMs,
+                      });
+                    }
+                    return next;
+                  });
                 } else if (event.node === "process_and_guard") {
                   setExecutionSteps((prev) => [
                     ...prev,
@@ -376,7 +407,7 @@ export default function App(): JSX.Element {
                       index: stepCounter++,
                       type: "tool_call",
                       status: "running",
-                      title: `Tool: ${event.tool}`,
+                      title: `Tool call: ${event.tool}`,
                       toolName: event.tool,
                       args: event.args,
                       timestamp: now,
@@ -386,18 +417,40 @@ export default function App(): JSX.Element {
                 });
               } else if (event.event === "tool_executing") {
                 setExecutionSteps((prev) => {
-                  let matched = false;
-                  return prev.map((s) => {
-                    if (!matched && s.type === "tool_call" && s.toolName === event.tool && s.status === "running") {
-                      matched = true;
-                      return {
-                        ...s,
-                        subtitle: "Calling upstream API...",
-                        startedAtMs: nowMs,
-                      };
-                    }
-                    return s;
-                  });
+                  const idx = prev.findIndex(
+                    (s) =>
+                      s.type === "tool_call" &&
+                      s.toolName === event.tool &&
+                      s.status === "running" &&
+                      s.subtitle !== "Calling upstream API..."
+                  );
+                  if (idx >= 0) {
+                    return prev.map((s, i) =>
+                      i === idx
+                        ? {
+                            ...s,
+                            subtitle: "Calling upstream API...",
+                            args: s.args ?? event.args,
+                            startedAtMs: nowMs,
+                          }
+                        : s
+                    );
+                  }
+                  return [
+                    ...prev,
+                    {
+                      id: `step-${Date.now()}-${stepCounter}`,
+                      index: stepCounter++,
+                      type: "tool_call",
+                      status: "running",
+                      title: `Tool call: ${event.tool}`,
+                      toolName: event.tool,
+                      subtitle: "Calling upstream API...",
+                      args: event.args,
+                      timestamp: now,
+                      startedAtMs: nowMs,
+                    },
+                  ];
                 });
               } else if (event.event === "tool_result") {
                 if (event.alerts && event.alerts.length > 0) {
@@ -431,7 +484,7 @@ export default function App(): JSX.Element {
                     index: stepCounter++,
                     type: "tool_result",
                     status: event.has_critical_violation ? "error" : "completed",
-                    title: `Result: ${event.tool_name || "Tool"}`,
+                    title: `Tool result: ${event.tool_name || "Tool"}`,
                     toolName: event.tool_name || undefined,
                     output: event.tool_output,
                     alerts: event.alerts,
@@ -452,6 +505,12 @@ export default function App(): JSX.Element {
                   return [...withCompletedCall, newResultNode];
                 });
               } else if (event.event === "guard_checked") {
+                if (event.alerts && event.alerts.length > 0) {
+                  setAlerts((prev) => [...prev, ...event.alerts]);
+                }
+                if (event.has_critical_violation) {
+                  setHasCriticalViolation(true);
+                }
                 setExecutionSteps((prev) => {
                   const hasRunningGuard = prev.some((s) => s.type === "guard" && s.status === "running");
                   const alertCount = event.alerts?.length ?? 0;
@@ -503,34 +562,38 @@ export default function App(): JSX.Element {
               } else if (event.event === "ai_message") {
                 setFinalResponse(event.content);
                 setExecutionSteps((prev) => {
-                  const hasRunningAgent = prev.some((s) => s.type === "agent" && s.status === "running");
-                  if (hasRunningAgent) {
-                    let updatedOne = false;
-                    return prev.map((s) => {
-                      if (!updatedOne && s.type === "agent" && s.status === "running") {
-                        updatedOne = true;
-                        return {
-                          ...s,
-                          type: "ai_thought" as const,
-                          status: "completed" as const,
-                          title: "Model Synthesis / Reasoning",
-                          subtitle: "Response generated",
-                          detail: event.content,
-                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
-                        };
+                  const runningIdx = prev.findIndex((s) => s.type === "agent" && s.status === "running");
+                  let targetIdx = runningIdx;
+                  if (targetIdx < 0) {
+                    for (let i = prev.length - 1; i >= 0; i -= 1) {
+                      if (prev[i].type === "agent") {
+                        targetIdx = i;
+                        break;
                       }
-                      return s;
-                    });
+                    }
+                  }
+                  if (targetIdx >= 0) {
+                    return prev.map((s, i) =>
+                      i === targetIdx
+                        ? {
+                            ...s,
+                            status: "completed" as const,
+                            subtitle: "Response ready",
+                            detail: event.content,
+                            durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                          }
+                        : s
+                    );
                   }
                   return [
                     ...prev,
                     {
                       id: `step-${Date.now()}-${stepCounter}`,
                       index: stepCounter++,
-                      type: "ai_thought",
-                      status: "completed",
-                      title: "Model Synthesis / Reasoning",
-                      subtitle: "Response generated",
+                      type: "ai_thought" as const,
+                      status: "completed" as const,
+                      title: "Model response",
+                      subtitle: "Response ready",
                       detail: event.content,
                       timestamp: now,
                       startedAtMs: nowMs,
@@ -539,28 +602,19 @@ export default function App(): JSX.Element {
                 });
               } else if (event.event === "completed") {
                 setMissionPlan((prev) => prev.map((p) => ({ ...p, status: "completed" as const })));
-                setExecutionSteps((prev) => [
-                  ...prev.map((s) =>
-                    s.status === "running"
-                      ? {
-                          ...s,
-                          status: "completed" as const,
-                          durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
-                        }
-                      : s
-                  ),
-                  {
-                    id: `step-${Date.now()}-${stepCounter}`,
-                    index: stepCounter++,
-                    type: "completed",
-                    status: "completed",
-                    title: "Execution Completed",
-                    subtitle: "Audit saved",
-                    detail: "All graph cycles and tools resolved successfully.",
-                    timestamp: now,
-                    startedAtMs: nowMs,
-                  },
-                ]);
+                setExecutionSteps((prev) =>
+                  prev
+                    .filter((s) => s.type !== "start")
+                    .map((s) =>
+                      s.status === "running"
+                        ? {
+                            ...s,
+                            status: "completed" as const,
+                            durationMs: s.startedAtMs !== undefined ? nowMs - s.startedAtMs : undefined,
+                          }
+                        : s
+                    )
+                );
               } else if (event.event === "error") {
                 setExecutionSteps((prev) => [
                   ...prev.map((s) =>
@@ -787,8 +841,8 @@ export default function App(): JSX.Element {
                   onResetSession={handleResetSession}
                 />
 
-                {/* 4. Live Plan-and-Solve Execution Graph (React Flow) */}
-                <LiveExecutionGraph
+                {/* 4. Live Row-by-Row LangGraph Execution Trace */}
+                <LiveExecutionStepper
                   steps={executionSteps}
                   plan={missionPlan}
                   isStreaming={isStreaming}
@@ -830,6 +884,15 @@ export default function App(): JSX.Element {
                     >
                       <Plus className="w-3.5 h-3.5 text-gray-400" />
                       <span>Quick Endpoint</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsImportModalOpen(true)}
+                      className="tactile-btn flex items-center space-x-2 px-3.5 py-2 rounded-lg text-xs font-mono font-bold text-emerald-300 border border-emerald-500/40 hover:text-white cursor-pointer transition-all bg-emerald-500/10"
+                    >
+                      <Upload className="w-4 h-4 text-emerald-400" />
+                      <span>IMPORT FILE (JSON / YAML)</span>
                     </button>
 
                     <button
@@ -918,6 +981,27 @@ export default function App(): JSX.Element {
                   onClose={() => setIsRegisterSourceModalOpen(false)}
                   onSubmit={handleCreateSource}
                   workspaceName={activeWorkspace?.name || "Workspace"}
+                />
+
+                <ImportOpenAPIModal
+                  isOpen={isImportModalOpen}
+                  onClose={() => setIsImportModalOpen(false)}
+                  workspaceName={activeWorkspace?.name || "Workspace"}
+                  onPreview={(file: File) => {
+                    if (!selectedWorkspaceId) {
+                      return Promise.reject(new Error("No workspace selected."));
+                    }
+                    return previewOpenAPISourceImport(selectedWorkspaceId, file);
+                  }}
+                  onImport={async (file: File, options: ImportOpenAPISourceOptions) => {
+                    if (!selectedWorkspaceId) return;
+                    await importOpenAPISource(selectedWorkspaceId, file, options);
+                    await Promise.all([
+                      loadSourcesData(selectedWorkspaceId),
+                      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+                      loadAuditData(),
+                    ]);
+                  }}
                 />
               </div>
             )}

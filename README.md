@@ -1,106 +1,63 @@
 # LangGraph Project
 
-A modular foundation for building reusable Agentic AI infrastructure with LangGraph.
+Reusable agent infrastructure: register HTTP APIs on a workspace, expose them as tools, and run a LangGraph loop with safety checks, conversation memory, and a live execution view.
 
-## Overview
+## What is implemented
 
-This project aims to provide a reusable infrastructure for Agentic AI applications. It is designed to support integration with multiple external data sources, data processing, and future LangGraph-based agent workflows.
+- Workspace registry for API sources, endpoints, credentials, and declarative safety rules
+- Dynamic tools built from registered endpoints, with parameter normalization
+- LangGraph loop: agent reasoning, tool execution, and a data-guard stage
+- Conversation memory (sliding window plus a rolling summary) and a per-workspace system prompt
+- FastAPI backend with SSE streaming of graph and guard events
+- Postgres models for runs, steps, and an audit trail
+- React dashboard: registry, prompt console, and a live execution graph
 
-The project is being developed incrementally. The current implementation includes an API connector layer that provides a consistent interface for communicating with HTTP APIs.
-
-## Current Status
-
-### Implemented
-
-- API configuration and validation
-- API registry for managing API configurations
-- HTTP client for sending requests and receiving JSON responses
-- Standardized API results and error handling
-- API service layer
-- API manager for managing API services
-- Automated tests for the connector layer
-
-### In Progress
-
-- Further development of reusable Agentic AI infrastructure
-- Extending data processing capabilities
-- Improving integration between API services and LangGraph workflows
-
-## Project Structure
+## Layout
 
 ```text
 langgraph-project/
-├── docs/
-│   └── connectors/
-├── src/
-│   └── langgraph_project/
-│       ├── connectors/
-│       └── graph/
-├── .gitignore
-├── .python-version
-├── pyproject.toml
-├── README.md
-└── uv.lock
+├── frontend/                 # Vite + React dashboard
+├── src/langgraph_project/
+│   ├── api/                  # FastAPI routes
+│   ├── application/          # Tool building, execution, conversation memory
+│   ├── connectors/           # HTTP client and API configuration
+│   ├── database/             # SQLAlchemy models and repositories
+│   ├── graph/                # LangGraph state, nodes, and routing
+│   └── processing/           # Field mapping, units, and the rule engine
+├── migrations/
+└── docs/connectors/
 ```
-
-The structure may evolve as the project develops.
 
 ## Requirements
 
 - Python 3.12
 - uv
+- Node.js 20+ for the dashboard
+- PostgreSQL
 
-## Installation
-
-Clone the repository:
-
-```bash
-git clone <repository-url>
-cd langgraph-project
-```
-
-Install the project dependencies:
+## Run
 
 ```bash
 uv sync
+uv run alembic upgrade head
+uv run uvicorn langgraph_project.api.app:app --reload
 ```
 
-## Running Tests
+Dashboard, from `frontend/`:
 
-Run the test suite:
+```bash
+npm install
+npm run dev
+```
+
+The dev server proxies `/api` to `http://127.0.0.1:8000`.
+
+## Tests
 
 ```bash
 uv run pytest
 ```
 
-The connector test suite is designed to validate API configuration, HTTP communication, error handling, service management, and related behavior.
+## Scope
 
-## Documentation
-
-Technical documentation is available in:
-
-```text
-docs/connectors/
-```
-
-See the documentation in that directory for the connector architecture, design decisions, and testing details.
-
-## Development Principles
-
-The project follows these principles:
-
-- Modular and reusable components
-- Separation of API communication from agent logic
-- Consistent data and error representations
-- Automated testing
-- Incremental development
-
-## Project Scope
-
-The API connector layer is an infrastructure component. It is not intended to contain application-specific business logic or domain-specific decision rules.
-
-Future development will build on this foundation.
-
-## License
-
-No license has been specified yet.
+Connectors, the graph, and the rule engine stay free of product-specific business rules. Domain behavior belongs in workspace data: endpoints, prompts, and safety rules.

@@ -1,12 +1,10 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
   ReactFlow,
   Node,
   Edge,
   Background,
   Controls,
-  useNodesState,
-  useEdgesState,
   MarkerType,
   Handle,
   Position,
@@ -38,7 +36,6 @@ import { PlanItem } from "../../types/agent";
 
 // ── Layout constants ─────────────────────────────────────────────────────────
 const COL_GAP = 250; // horizontal gap between columns
-const ROW_H   = 112; // vertical gap between parallel nodes
 const NODE_W  = 216; // node width
 
 // ── Node color palette ───────────────────────────────────────────────────────
@@ -251,19 +248,6 @@ function buildLayout(
 
   const latestId = steps[steps.length - 1].id;
 
-  // Determine vertical height based on max parallel tool fan-out across rounds
-  let maxBatch = 1;
-  let curBatch = 0;
-  for (const s of steps) {
-    if (s.type === "tool_call") {
-      curBatch += 1;
-      if (curBatch > maxBatch) maxBatch = curBatch;
-    } else {
-      curBatch = 0;
-    }
-  }
-  const centerY = ((maxBatch - 1) * ROW_H) / 2;
-
   function pushNode(step: ExecutionGraphNode, colIdx: number, y: number) {
     const isLatest = step.id === latestId;
     nodes.push({
@@ -292,89 +276,16 @@ function buildLayout(
   }
 
   let col = 0;
-  let prevLayerIds: string[] = [];
-  let i = 0;
+  let prevId: string | null = null;
 
-  while (i < steps.length) {
-    const step = steps[i];
-
-    // Group consecutive tool_call nodes in the same round as a vertical column
-    if (step.type === "tool_call") {
-      const toolCallBatch: ExecutionGraphNode[] = [];
-      while (i < steps.length && steps[i].type === "tool_call") {
-        toolCallBatch.push(steps[i]);
-        i += 1;
-      }
-
-      const startY = centerY - ((toolCallBatch.length - 1) * ROW_H) / 2;
-      const callIds: string[] = [];
-      toolCallBatch.forEach((tc, idx) => {
-        pushNode(tc, col, startY + idx * ROW_H);
-        callIds.push(tc.id);
-        prevLayerIds.forEach((pid) => {
-          pushEdge(pid, tc.id, isStreaming && tc.status === "running");
-        });
-      });
-      col += 1;
-
-      // Consume matching consecutive tool_result nodes right beside tool_calls
-      if (i < steps.length && steps[i].type === "tool_result") {
-        const resultBatch: ExecutionGraphNode[] = [];
-        while (i < steps.length && steps[i].type === "tool_result") {
-          resultBatch.push(steps[i]);
-          i += 1;
-        }
-        const resStartY = centerY - ((resultBatch.length - 1) * ROW_H) / 2;
-        const resultIds: string[] = [];
-        resultBatch.forEach((tr, idx) => {
-          pushNode(tr, col, resStartY + idx * ROW_H);
-          resultIds.push(tr.id);
-          const matchingCall = toolCallBatch.find(
-            (tc, cIdx) =>
-              (tc.toolName && tc.toolName === tr.toolName && cIdx === idx) ||
-              cIdx === idx
-          ) ?? toolCallBatch[0];
-          if (matchingCall) {
-            pushEdge(matchingCall.id, tr.id, isStreaming && tr.id === latestId);
-          }
-        });
-        prevLayerIds = resultIds;
-        col += 1;
-      } else {
-        prevLayerIds = callIds;
-      }
-      continue;
+  // One column per stage so a tool call and its returned data are each their own card.
+  for (const step of steps) {
+    pushNode(step, col, 0);
+    if (prevId) {
+      pushEdge(prevId, step.id, isStreaming && (step.status === "running" || step.id === latestId));
     }
-
-    // Group stray consecutive tool_result nodes if emitted out of batch
-    if (step.type === "tool_result") {
-      const resultBatch: ExecutionGraphNode[] = [];
-      while (i < steps.length && steps[i].type === "tool_result") {
-        resultBatch.push(steps[i]);
-        i += 1;
-      }
-      const resStartY = centerY - ((resultBatch.length - 1) * ROW_H) / 2;
-      const resultIds: string[] = [];
-      resultBatch.forEach((tr, idx) => {
-        pushNode(tr, col, resStartY + idx * ROW_H);
-        resultIds.push(tr.id);
-        prevLayerIds.forEach((pid) => {
-          pushEdge(pid, tr.id, isStreaming && tr.id === latestId);
-        });
-      });
-      prevLayerIds = resultIds;
-      col += 1;
-      continue;
-    }
-
-    // Single centered sequential node (start, context, agent, plan, guard, ai_thought, completed, error)
-    pushNode(step, col, centerY);
-    prevLayerIds.forEach((pid) => {
-      pushEdge(pid, step.id, isStreaming && (step.status === "running" || step.id === latestId));
-    });
-    prevLayerIds = [step.id];
+    prevId = step.id;
     col += 1;
-    i += 1;
   }
 
   return { nodes, edges };
@@ -388,27 +299,18 @@ interface CanvasProps {
 }
 
 function GraphCanvas({ steps, isStreaming, onNodeSelect }: CanvasProps) {
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const { fitView } = useReactFlow();
-
-  const prevNodeCountRef = useRef(0);
-
-  useEffect(() => {
-    const { nodes: n, edges: e } = buildLayout(steps, isStreaming);
-    setNodes(n);
-    setEdges(e);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [steps, isStreaming]);
+  // Drive the canvas from the step list directly. Copying steps into
+  // useNodesState let React Flow's own change events overwrite later stages.
+  const layout = useMemo(() => buildLayout(steps, isStreaming), [steps, isStreaming]);
 
   useEffect(() => {
-    if (nodes.length > 0 && nodes.length !== prevNodeCountRef.current) {
-      prevNodeCountRef.current = nodes.length;
-      const timer = setTimeout(() => fitView({ padding: 0.22, duration: 280 }), 40);
-      return () => clearTimeout(timer);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nodes.length]);
+    if (steps.length === 0) return;
+    const frame = requestAnimationFrame(() => {
+      fitView({ padding: 0.22, duration: 180 });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [steps.length, fitView]);
 
   const onNodeClick = useCallback((_: React.MouseEvent, node: Node) => {
     onNodeSelect(node.data.step as ExecutionGraphNode);
@@ -420,12 +322,12 @@ function GraphCanvas({ steps, isStreaming, onNodeSelect }: CanvasProps) {
 
   return (
     <ReactFlow
-      nodes={nodes}
-      edges={edges}
-      onNodesChange={onNodesChange}
-      onEdgesChange={onEdgesChange}
+      nodes={layout.nodes}
+      edges={layout.edges}
       onNodeClick={onNodeClick}
       onPaneClick={onPaneClick}
+      nodesDraggable={false}
+      nodesConnectable={false}
       nodeTypes={nodeTypes}
       fitView
       fitViewOptions={{ padding: 0.22 }}
@@ -649,7 +551,7 @@ export const LiveExecutionGraph: React.FC<LiveExecutionGraphProps> = ({
     ? (steps.find((s) => s.id === selectedStepId) ?? null)
     : null;
 
-  if (steps.length === 0) {
+  if (steps.length === 0 && !isStreaming) {
     return (
       <div
         style={{

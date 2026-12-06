@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Generator, Sequence
+import asyncio
+from collections.abc import AsyncIterator, Generator, Sequence
 from datetime import datetime, timezone, timedelta
 import json
 import time
@@ -49,7 +50,10 @@ CORE_AGENT_DIRECTIVES = (
     "2. Error & Loop Prevention:\n"
     "   - If a tool indicates that an endpoint requires a paid subscription or is unauthorized, explain the restriction clearly and do not retry.\n"
     "   - Never repeat identical failing calls.\n"
-    "   - Always synthesize your best answer based on the real telemetry received."
+    "   - Always synthesize your best answer based on the real telemetry received.\n"
+    "3. Fresh telemetry:\n"
+    "   - Do not answer coordinates, weather, prices, or other live values from conversation memory.\n"
+    "   - Call the mounted tools in this turn, then report only what they return."
 )
 
 
@@ -372,6 +376,119 @@ def execute_agent_query(
     )
 
 
+_SENSITIVE_KEY_MARKERS = (
+    "authorization",
+    "api_key",
+    "apikey",
+    "secret",
+    "secret_value",
+    "secret_ref",
+    "token",
+    "password",
+    "passwd",
+)
+
+
+def _is_sensitive_key(key: str) -> bool:
+    normalized = key.lower().replace("-", "_")
+    return any(marker in normalized for marker in _SENSITIVE_KEY_MARKERS)
+
+
+def _redact(value: Any) -> Any:
+    """Mask credential fields. The rest of the payload stays visible in the graph inspector."""
+    if isinstance(value, dict):
+        return {
+            key: "***" if _is_sensitive_key(str(key)) else _redact(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact(item) for item in value]
+    return value
+
+
+def _coerce_tool_calls(message: AIMessage) -> list[dict[str, Any]]:
+    """Read tool calls from the structured field or from an OpenAI-compatible payload."""
+    calls: list[dict[str, Any]] = []
+    for tool_call in getattr(message, "tool_calls", None) or []:
+        if not isinstance(tool_call, dict):
+            continue
+        name = tool_call.get("name")
+        if not name:
+            continue
+        args = tool_call.get("args") or {}
+        calls.append({"name": name, "args": args if isinstance(args, dict) else {"value": args}})
+    if calls:
+        return calls
+
+    raw_calls = (getattr(message, "additional_kwargs", None) or {}).get("tool_calls") or []
+    for tool_call in raw_calls:
+        if not isinstance(tool_call, dict):
+            continue
+        function = tool_call.get("function") if isinstance(tool_call.get("function"), dict) else {}
+        name = function.get("name") or tool_call.get("name")
+        if not name:
+            continue
+        args = function.get("arguments") if function else tool_call.get("args")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except Exception:
+                args = {"raw": args}
+        if not isinstance(args, dict):
+            args = {"value": args}
+        calls.append({"name": name, "args": args})
+    return calls
+
+
+def _message_list(value: Any) -> list[Any]:
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if value is None:
+        return []
+    return [value]
+
+
+def _tool_result_from_message(message: Any) -> dict[str, Any]:
+    if isinstance(message, dict):
+        raw = message.get("content", "")
+        name = message.get("name")
+    else:
+        raw = getattr(message, "content", "")
+        name = getattr(message, "name", None)
+    parsed: Any = raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            parsed = raw
+    return {"tool_name": name, "output": _redact(parsed)}
+
+
+def _tool_result_sse(
+    tool_name: str | None,
+    output: Any,
+    alerts: list[dict[str, Any]],
+    has_crit: bool,
+) -> tuple[str, dict[str, Any]]:
+    safe_output = _redact(output)
+    payload = {
+        "event": "tool_result",
+        "tool_name": tool_name,
+        "tool_output": safe_output,
+        "alerts": alerts,
+        "has_critical_violation": has_crit,
+    }
+    step = {
+        "node_name": "tools",
+        "step_type": "tool_result",
+        "tool_name": tool_name,
+        "tool_output": safe_output if isinstance(safe_output, dict) else {"raw": str(safe_output)},
+        "alerts": alerts,
+        "has_critical_violation": has_crit,
+    }
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n", step
+
+
 def generate_agent_events(
     graph: Any,
     initial_state: dict[str, Any],
@@ -432,20 +549,20 @@ def generate_agent_events(
                     messages = node_update.get("messages", [])
                     for msg in messages:
                         if isinstance(msg, AIMessage):
-                            if msg.tool_calls:
-                                for tc in msg.tool_calls:
-                                    payload = {
-                                        "event": "tool_call",
-                                        "tool": tc.get("name"),
-                                        "args": tc.get("args"),
-                                    }
-                                    collected_steps.append({
-                                        "node_name": "agent",
-                                        "step_type": "tool_call",
-                                        "tool_name": tc.get("name"),
-                                        "tool_args": tc.get("args"),
-                                    })
-                                    yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                            for tc in _coerce_tool_calls(msg):
+                                safe_args = _redact(tc.get("args") or {})
+                                payload = {
+                                    "event": "tool_call",
+                                    "tool": tc.get("name"),
+                                    "args": safe_args,
+                                }
+                                collected_steps.append({
+                                    "node_name": "agent",
+                                    "step_type": "tool_call",
+                                    "tool_name": tc.get("name"),
+                                    "tool_args": safe_args,
+                                })
+                                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
                             if msg.content:
                                 last_ai_content = str(msg.content)
                                 payload = {
@@ -460,20 +577,22 @@ def generate_agent_events(
                                 yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
                 elif node_name == "tools":
-                    last_tools_results = []
-                    messages = node_update.get("messages", [])
-                    for msg in messages:
-                        raw = getattr(msg, "content", "")
-                        parsed_output = raw
-                        if isinstance(raw, str):
-                            try:
-                                parsed_output = json.loads(raw)
-                            except Exception:
-                                parsed_output = raw
-                        last_tools_results.append({
-                            "tool_name": getattr(msg, "name", None),
-                            "output": parsed_output,
-                        })
+                    # One result event per tool, as soon as that tool returns.
+                    # Waiting for the guard dropped the data card whenever the
+                    # guard update carried no messages.
+                    last_tools_results = [
+                        _tool_result_from_message(msg)
+                        for msg in _message_list(node_update.get("messages"))
+                    ]
+                    for t_res in last_tools_results:
+                        sse, step = _tool_result_sse(
+                            t_res.get("tool_name"),
+                            t_res.get("output"),
+                            [],
+                            False,
+                        )
+                        collected_steps.append(step)
+                        yield sse
 
                 elif node_name == "process_and_guard":
                     alerts = node_update.get("alerts", [])
@@ -482,53 +601,20 @@ def generate_agent_events(
                         has_critical_violation = True
                     if alerts:
                         collected_alerts.extend(alerts)
-                    enriched_msgs = node_update.get("messages", [])
+                    enriched_msgs = _message_list(node_update.get("messages"))
 
-                    if last_tools_results:
-                        for t_res in last_tools_results:
-                            final_output = t_res["output"]
-                            payload = {
-                                "event": "tool_result",
-                                "tool_name": t_res.get("tool_name"),
-                                "tool_output": final_output,
-                                "alerts": alerts,
-                                "has_critical_violation": has_crit,
-                            }
-                            collected_steps.append({
-                                "node_name": "tools",
-                                "step_type": "tool_result",
-                                "tool_name": t_res.get("tool_name"),
-                                "tool_output": final_output if isinstance(final_output, dict) else {"raw": str(final_output)},
-                                "alerts": alerts,
-                                "has_critical_violation": has_crit,
-                            })
-                            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-                        last_tools_results = []
-                    elif enriched_msgs:
+                    if not last_tools_results and enriched_msgs:
                         for em in enriched_msgs:
-                            raw = getattr(em, "content", "")
-                            parsed = raw
-                            if isinstance(raw, str):
-                                try:
-                                    parsed = json.loads(raw)
-                                except Exception:
-                                    parsed = raw
-                            payload = {
-                                "event": "tool_result",
-                                "tool_name": getattr(em, "name", None),
-                                "tool_output": parsed,
-                                "alerts": alerts,
-                                "has_critical_violation": has_crit,
-                            }
-                            collected_steps.append({
-                                "node_name": "tools",
-                                "step_type": "tool_result",
-                                "tool_name": getattr(em, "name", None),
-                                "tool_output": parsed if isinstance(parsed, dict) else {"raw": str(parsed)},
-                                "alerts": alerts,
-                                "has_critical_violation": has_crit,
-                            })
-                            yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                            parsed_message = _tool_result_from_message(em)
+                            sse, step = _tool_result_sse(
+                                parsed_message.get("tool_name"),
+                                parsed_message.get("output"),
+                                alerts,
+                                has_crit,
+                            )
+                            collected_steps.append(step)
+                            yield sse
+                    last_tools_results = []
 
                     guard_payload = {
                         "event": "guard_checked",
@@ -619,15 +705,48 @@ def stream_agent_query(
         "rules_count": sum(len(r) for r in safety_rules.values()),
     }
 
-    return StreamingResponse(
-        generate_agent_events(
+    def produce_events() -> Generator[str, None, None]:
+        # Comment padding pushes proxies past their first-byte buffer so the
+        # browser receives `start` before the graph blocks on the model.
+        yield ":" + (" " * 2048) + "\n\n"
+        yield from generate_agent_events(
             graph=graph,
             initial_state=initial_state,
             workspace_id=request.workspace_id,
             session_id=request.session_id,
             prompt=request.prompt,
             context_meta=context_meta,
-        ),
+        )
+
+    async def flush_each_event() -> AsyncIterator[str]:
+        """Forward each SSE chunk as soon as the graph yields it."""
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+        def produce() -> None:
+            try:
+                for chunk in produce_events():
+                    loop.call_soon_threadsafe(queue.put_nowait, chunk)
+            except Exception as exc:
+                payload = json.dumps({"event": "error", "message": str(exc)})
+                loop.call_soon_threadsafe(queue.put_nowait, f"data: {payload}\n\n")
+                loop.call_soon_threadsafe(queue.put_nowait, "data: [DONE]\n\n")
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        worker = asyncio.create_task(asyncio.to_thread(produce))
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield item
+                await asyncio.sleep(0)
+        finally:
+            await worker
+
+    return StreamingResponse(
+        flush_each_event(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",

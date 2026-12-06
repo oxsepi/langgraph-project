@@ -8,6 +8,8 @@ import {
   APISourceItem,
   CreateAPISourcePayload,
   RuleInputPayload,
+  OpenAPIPreviewResponse,
+  ImportOpenAPISourceOptions,
 } from "../types/workspace";
 import { SafetyRule, AuditEventItem, AgentRunItem } from "../types/rules";
 import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
@@ -166,6 +168,45 @@ export async function updateWorkspace(
     body: JSON.stringify(payload),
   });
   return handleResponse<WorkspaceItem>(res);
+}
+
+export async function previewOpenAPISourceImport(
+  workspaceId: string,
+  file: File
+): Promise<OpenAPIPreviewResponse> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/sources/import/preview`, {
+    method: "POST",
+    body: formData,
+  });
+  return handleResponse<OpenAPIPreviewResponse>(res);
+}
+
+export async function importOpenAPISource(
+  workspaceId: string,
+  file: File,
+  options: ImportOpenAPISourceOptions = {}
+): Promise<APISourceItem> {
+  const formData = new FormData();
+  formData.append("file", file);
+  if (options.source_name !== undefined) formData.append("source_name", options.source_name);
+  if (options.base_url !== undefined) formData.append("base_url", options.base_url);
+  if (options.selected_operation_keys !== undefined) {
+    formData.append("selected_operation_keys", JSON.stringify(options.selected_operation_keys));
+  }
+  if (options.auth_type !== undefined) formData.append("auth_type", options.auth_type);
+  if (options.header_name !== undefined) formData.append("header_name", options.header_name);
+  if (options.param_name !== undefined) formData.append("param_name", options.param_name);
+  if (options.placement !== undefined) formData.append("placement", options.placement);
+  if (options.secret_ref !== undefined) formData.append("secret_ref", options.secret_ref);
+  if (options.secret_value !== undefined) formData.append("secret_value", options.secret_value);
+
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/sources/import`, {
+    method: "POST",
+    body: formData,
+  });
+  return handleResponse<APISourceItem>(res);
 }
 
 
