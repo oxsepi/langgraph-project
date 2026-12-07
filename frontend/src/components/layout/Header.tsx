@@ -81,15 +81,17 @@ export const Header: React.FC<HeaderProps> = ({
             </svg>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onOpenCreateWorkspace}
-          title="Create a new isolated workspace"
-          className="tactile-btn px-2.5 py-2 rounded-lg border border-surface-border text-xs font-mono text-brand-400 hover:text-brand-300 flex items-center space-x-1 cursor-pointer transition-all"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>New</span>
-        </button>
+        {currentUser.is_platform_admin && (
+          <button
+            type="button"
+            onClick={onOpenCreateWorkspace}
+            title="Create a new isolated workspace (Admin)"
+            className="tactile-btn px-2.5 py-2 rounded-lg border border-surface-border text-xs font-mono text-brand-400 hover:text-brand-300 flex items-center space-x-1 cursor-pointer transition-all"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New</span>
+          </button>
+        )}
       </div>
 
       {/* Right: Telemetry & Connection Indicators */}

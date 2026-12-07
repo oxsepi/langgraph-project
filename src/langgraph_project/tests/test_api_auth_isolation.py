@@ -242,3 +242,77 @@ def test_list_workspaces_filters_to_accessible_workspaces() -> None:
         assert items[0]["name"] == "Tenant A Ops"
     finally:
         app.dependency_overrides.clear()
+
+
+def test_non_admin_cannot_create_additional_workspace() -> None:
+    regular_user = User(
+        id=uuid.uuid4(),
+        email="regular@example.com",
+        full_name="Regular User",
+        password_hash=hash_password("secret123"),
+        is_active=True,
+        is_platform_admin=False,
+    )
+    mock_session = MagicMock()
+    app.dependency_overrides[get_db_session] = lambda: mock_session
+    app.dependency_overrides[get_current_user] = lambda: regular_user
+    try:
+        resp = _asgi_request(
+            "POST",
+            "/api/workspaces",
+            json={"name": "Unauthorized Extra Workspace"},
+        )
+        assert resp.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_monitor_status_isolates_alerts_by_workspace() -> None:
+    from langgraph_project.application.monitor_service import RuleMonitorService
+
+    svc = RuleMonitorService()
+    ws_a = uuid.uuid4()
+    ws_b = uuid.uuid4()
+
+    svc._recent_alerts.appendleft(
+        {
+            "id": "a1",
+            "workspace_id": str(ws_a),
+            "rule_id": "r1",
+            "metric": "price",
+            "endpoint_operation_key": "get_stock",
+            "source_path": "price",
+            "observed_value": 450,
+            "threshold": 451,
+            "severity": "WARNING",
+            "message": "WS A alert",
+            "triggered_at": "2026-12-07T00:00:00Z",
+        }
+    )
+    svc._recent_alerts.appendleft(
+        {
+            "id": "b1",
+            "workspace_id": str(ws_b),
+            "rule_id": "r2",
+            "metric": "temp",
+            "endpoint_operation_key": "get_weather",
+            "source_path": "temp",
+            "observed_value": 45,
+            "threshold": 40,
+            "severity": "CRITICAL",
+            "message": "WS B alert",
+            "triggered_at": "2026-12-07T00:00:00Z",
+        }
+    )
+
+    st_a = svc.get_status(workspace_id=ws_a)
+    assert [a["id"] for a in st_a["recent_alerts"]] == ["a1"]
+
+    st_b = svc.get_status(allowed_workspace_ids={ws_b})
+    assert [a["id"] for a in st_b["recent_alerts"]] == ["b1"]
+
+    # Clearing WS A alerts must leave WS B alerts untouched
+    cleared = svc.clear_alerts(workspace_id=ws_a)
+    assert cleared == 1
+    assert [a["id"] for a in svc.get_status(workspace_id=ws_b)["recent_alerts"]] == ["b1"]
+

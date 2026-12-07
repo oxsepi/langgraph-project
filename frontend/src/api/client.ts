@@ -396,13 +396,21 @@ export async function discoverEndpointPaths(
   return handleResponse<EndpointDiscoverPathsResponse>(res);
 }
 
-export async function fetchMonitorStatus(): Promise<MonitorStatusResponse> {
-  const res = await apiFetch(`${BASE_URL}/monitor/status`);
+export async function fetchMonitorStatus(workspaceId?: string): Promise<MonitorStatusResponse> {
+  const url = workspaceId
+    ? `${BASE_URL}/monitor/status?workspace_id=${encodeURIComponent(workspaceId)}`
+    : `${BASE_URL}/monitor/status`;
+  const res = await apiFetch(url);
   return handleResponse<MonitorStatusResponse>(res);
 }
 
-export async function clearMonitorAlerts(): Promise<{ status: string; cleared_count: number }> {
-  const res = await apiFetch(`${BASE_URL}/monitor/alerts/clear`, { method: "POST" });
+export async function clearMonitorAlerts(
+  workspaceId?: string
+): Promise<{ status: string; cleared_count: number }> {
+  const url = workspaceId
+    ? `${BASE_URL}/monitor/alerts/clear?workspace_id=${encodeURIComponent(workspaceId)}`
+    : `${BASE_URL}/monitor/alerts/clear`;
+  const res = await apiFetch(url, { method: "POST" });
   return handleResponse<{ status: string; cleared_count: number }>(res);
 }
 

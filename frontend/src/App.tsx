@@ -937,8 +937,8 @@ export default function App(): JSX.Element {
                   <button
                     type="button"
                     onClick={async () => {
-                      await clearMonitorAlerts().catch(() => {});
-                      fetchMonitorStatus().then(setMonitorStatus).catch(() => {});
+                      await clearMonitorAlerts(selectedWorkspaceId || undefined).catch(() => {});
+                      fetchMonitorStatus(selectedWorkspaceId || undefined).then(setMonitorStatus).catch(() => {});
                     }}
                     className="flex items-center space-x-1 px-2.5 py-1 rounded-md text-[10px] text-gray-300 hover:text-white bg-surface-base/70 border border-surface-border cursor-pointer"
                   >
@@ -1377,7 +1377,7 @@ export default function App(): JSX.Element {
                                       type="button"
                                       onClick={async () => {
                                         await checkMonitorRuleNow(rule.metric, rule.rule_id).catch(() => {});
-                                        fetchMonitorStatus().then(setMonitorStatus).catch(() => {});
+                                        fetchMonitorStatus(selectedWorkspaceId || undefined).then(setMonitorStatus).catch(() => {});
                                         loadAuditData();
                                       }}
                                       title="Run Monitor Check Now"

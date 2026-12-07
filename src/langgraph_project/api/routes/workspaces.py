@@ -163,7 +163,12 @@ def create_workspace(
     session: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_user),
 ) -> WorkspaceItemResponse:
-    """Create a new isolated workspace owned by the authenticated user."""
+    """Create a new isolated workspace (platform administrators only)."""
+    if isinstance(current_user, User) and not current_user.is_platform_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only platform administrators can create additional workspaces.",
+        )
     workspace = create_user_workspace(
         session,
         user=current_user,

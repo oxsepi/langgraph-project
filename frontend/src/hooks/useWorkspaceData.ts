@@ -170,16 +170,21 @@ export function useWorkspaceData(activeTab: TabType, isAuthenticated: boolean) {
     if (activeTab === "audit") {
       loadAuditData();
       fetchSafetyRules(selectedWorkspaceId || undefined).then(setSafetyRules).catch(() => {});
-      fetchMonitorStatus().then(setMonitorStatus).catch(() => {});
+      if (selectedWorkspaceId) {
+        fetchMonitorStatus(selectedWorkspaceId).then(setMonitorStatus).catch(() => {});
+      }
     }
   }, [isAuthenticated, activeTab, loadAuditData, selectedWorkspaceId]);
 
-  // Poll background scheduled rule monitor status every 10s
+  // Poll background scheduled rule monitor status every 10s scoped to the active workspace
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || !selectedWorkspaceId) {
+      setMonitorStatus(null);
+      return;
+    }
     let active = true;
     const poll = () => {
-      fetchMonitorStatus()
+      fetchMonitorStatus(selectedWorkspaceId)
         .then((st) => {
           if (active) setMonitorStatus(st);
         })
@@ -191,7 +196,7 @@ export function useWorkspaceData(activeTab: TabType, isAuthenticated: boolean) {
       active = false;
       clearInterval(timer);
     };
-  }, [isAuthenticated]);
+  }, [isAuthenticated, selectedWorkspaceId]);
 
   return {
     health,

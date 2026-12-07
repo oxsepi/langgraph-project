@@ -109,6 +109,7 @@ class RuleMonitorService:
             )
         except ApplicationServiceError as exc:
             status_entry = {
+                "workspace_id": str(source.workspace_id),
                 "metric_key": metric.key,
                 "rule_id": rule_id,
                 "endpoint_operation_key": endpoint.operation_key,
@@ -125,6 +126,7 @@ class RuleMonitorService:
         if exec_result.status != "succeeded" or not isinstance(exec_result.data, dict):
             err_msg = exec_result.error_message or f"Execution status: {exec_result.status}"
             status_entry = {
+                "workspace_id": str(source.workspace_id),
                 "metric_key": metric.key,
                 "rule_id": rule_id,
                 "endpoint_operation_key": endpoint.operation_key,
@@ -181,6 +183,7 @@ class RuleMonitorService:
             alert = guard_out.alerts[0]
             alert_record = {
                 "id": str(uuid.uuid4()),
+                "workspace_id": str(source.workspace_id),
                 "rule_id": alert["rule_id"],
                 "metric": alert["metric"],
                 "endpoint_operation_key": endpoint.operation_key,
@@ -212,6 +215,7 @@ class RuleMonitorService:
                 session.rollback()
 
             status_entry = {
+                "workspace_id": str(source.workspace_id),
                 "metric_key": metric.key,
                 "rule_id": rule_id,
                 "endpoint_operation_key": endpoint.operation_key,
@@ -223,6 +227,7 @@ class RuleMonitorService:
             }
         else:
             status_entry = {
+                "workspace_id": str(source.workspace_id),
                 "metric_key": metric.key,
                 "rule_id": rule_id,
                 "endpoint_operation_key": endpoint.operation_key,
@@ -340,26 +345,76 @@ class RuleMonitorService:
         session.commit()
         return updated_rule
 
-    def get_status(self) -> dict[str, Any]:
-        """Return current monitor runtime state and active triggered alerts."""
+    def get_status(
+        self,
+        *,
+        workspace_id: uuid.UUID | None = None,
+        allowed_workspace_ids: set[uuid.UUID] | None = None,
+    ) -> dict[str, Any]:
+        """Return current monitor runtime state and active triggered alerts scoped by workspace."""
+        target_ws = str(workspace_id) if workspace_id is not None else None
+        allowed_ws = (
+            {str(w) for w in allowed_workspace_ids}
+            if allowed_workspace_ids is not None
+            else None
+        )
+
+        def _is_visible(record: dict[str, Any]) -> bool:
+            rec_ws = record.get("workspace_id")
+            if target_ws is not None:
+                return rec_ws == target_ws
+            if allowed_ws is not None:
+                return rec_ws in allowed_ws
+            return True
+
         with self._lock:
             states = {
                 k: {field: val for field, val in v.items() if field != "last_checked_mono"}
                 for k, v in self._rule_state.items()
+                if _is_visible(v)
             }
-            alerts = list(self._recent_alerts)
+            alerts = [a for a in self._recent_alerts if _is_visible(a)]
         return {
             "running": bool(self._thread and self._thread.is_alive()),
             "rule_states": states,
             "recent_alerts": alerts,
         }
 
-    def clear_alerts(self) -> int:
-        """Clear in-memory live monitor alerts."""
+    def clear_alerts(
+        self,
+        *,
+        workspace_id: uuid.UUID | None = None,
+        allowed_workspace_ids: set[uuid.UUID] | None = None,
+    ) -> int:
+        """Clear in-memory live monitor alerts scoped to the target/accessible workspace(s)."""
+        target_ws = str(workspace_id) if workspace_id is not None else None
+        allowed_ws = (
+            {str(w) for w in allowed_workspace_ids}
+            if allowed_workspace_ids is not None
+            else None
+        )
+
         with self._lock:
-            count = len(self._recent_alerts)
-            self._recent_alerts.clear()
-        return count
+            if target_ws is None and allowed_ws is None:
+                count = len(self._recent_alerts)
+                self._recent_alerts.clear()
+                return count
+
+            kept = deque(maxlen=self._recent_alerts.maxlen)
+            cleared = 0
+            for alert in self._recent_alerts:
+                rec_ws = alert.get("workspace_id")
+                should_clear = (
+                    (rec_ws == target_ws)
+                    if target_ws is not None
+                    else (rec_ws in (allowed_ws or set()))
+                )
+                if should_clear:
+                    cleared += 1
+                else:
+                    kept.append(alert)
+            self._recent_alerts = kept
+        return cleared
 
 
 # Shared singleton instance managed by FastAPI lifespan
