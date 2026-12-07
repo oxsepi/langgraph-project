@@ -702,6 +702,7 @@ def list_workspace_endpoints(
                 http_method=http_method,
                 path=path,
                 is_enabled=ep.is_enabled,
+                retry_config=(dict(active_version.retry_config) if active_version and active_version.retry_config else {}),
             )
         )
     return results
@@ -1030,6 +1031,9 @@ def update_endpoint(
             p = payload.path.strip()
             active_version.path = p if p.startswith("/") else f"/{p}"
 
+        if payload.retry_config is not None:
+            active_version.retry_config = dict(payload.retry_config)
+
         if payload.parameters is not None:
             session.query(APIParameter).filter(APIParameter.endpoint_version_id == active_version.id).delete()
             for param in payload.parameters:
@@ -1070,12 +1074,14 @@ def update_endpoint(
         http_method=active_version.http_method if active_version else "GET",
         path=active_version.path if active_version else "/",
         is_enabled=endpoint.is_enabled,
+        retry_config=(dict(active_version.retry_config) if active_version and active_version.retry_config else {}),
     )
 
 
 
 @router.get("/rules", response_model=list[RuleItemResponse])
 def list_safety_rules(
+    workspace_id: uuid.UUID | None = None,
     safety_rules: dict[str, Sequence[RuleDefinition]] = Depends(get_safety_rules),
     session: Session | None = Depends(get_db_session),
 ) -> list[RuleItemResponse]:
@@ -1083,6 +1089,7 @@ def list_safety_rules(
     from langgraph_project.database.models.api_field_mapping import APIFieldMapping
 
     mapping_meta_by_metric: dict[str, tuple[str | None, str | None, str | None]] = {}
+    metric_workspaces: dict[str, set[uuid.UUID]] = {}
     if session is not None and hasattr(session, "execute"):
         try:
             stmt = (
@@ -1091,20 +1098,28 @@ def list_safety_rules(
                     MetricDefinition.unit,
                     APIFieldMapping.source_path,
                     APIEndpoint.operation_key,
+                    APISource.workspace_id,
                 )
                 .outerjoin(APIFieldMapping, APIFieldMapping.metric_definition_id == MetricDefinition.id)
                 .outerjoin(APIEndpointVersion, APIFieldMapping.endpoint_version_id == APIEndpointVersion.id)
                 .outerjoin(APIEndpoint, APIEndpointVersion.endpoint_id == APIEndpoint.id)
+                .outerjoin(APISource, APIEndpoint.api_source_id == APISource.id)
                 .where(MetricDefinition.is_active.is_(True))
             )
-            for m_key, m_unit, s_path, op_key in session.execute(stmt).all():
+            for m_key, m_unit, s_path, op_key, ws_id in session.execute(stmt).all():
                 if m_key not in mapping_meta_by_metric:
                     mapping_meta_by_metric[m_key] = (m_unit, s_path, op_key)
+                if ws_id is not None:
+                    metric_workspaces.setdefault(m_key, set()).add(ws_id)
         except Exception:
             pass
 
     rule_items: list[RuleItemResponse] = []
     for metric_name, rules in safety_rules.items():
+        if workspace_id is not None:
+            ws_set = metric_workspaces.get(metric_name)
+            if ws_set is not None and workspace_id not in ws_set:
+                continue
         m_unit, s_path, op_key = mapping_meta_by_metric.get(metric_name, (None, None, None))
         for r in rules:
             rule_items.append(
@@ -1217,12 +1232,16 @@ def create_workspace_rule(
 @router.get("/audit-events", response_model=list[AuditEventItemResponse])
 def list_audit_events(
     severity: str | None = None,
+    workspace_id: uuid.UUID | None = None,
     session: Session = Depends(get_db_session),
 ) -> list[AuditEventItemResponse]:
     """Retrieve immutable security audit trail events."""
-    statement = select(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(50)
+    statement = select(AuditEvent)
     if severity:
-        statement = select(AuditEvent).where(AuditEvent.severity == severity.upper()).order_by(AuditEvent.created_at.desc()).limit(50)
+        statement = statement.where(AuditEvent.severity == severity.upper())
+    if workspace_id is not None:
+        statement = statement.where(AuditEvent.workspace_id == workspace_id)
+    statement = statement.order_by(AuditEvent.created_at.desc()).limit(50)
     events = session.scalars(statement).all()
     return [
         AuditEventItemResponse(
@@ -1241,10 +1260,14 @@ def list_audit_events(
 
 @router.get("/agent-runs", response_model=list[AgentRunItemResponse])
 def list_agent_runs(
+    workspace_id: uuid.UUID | None = None,
     session: Session = Depends(get_db_session),
 ) -> list[AgentRunItemResponse]:
     """Retrieve execution history of previous agent sessions."""
-    statement = select(AgentRun).order_by(AgentRun.started_at.desc()).limit(30)
+    statement = select(AgentRun)
+    if workspace_id is not None:
+        statement = statement.where(AgentRun.workspace_id == workspace_id)
+    statement = statement.order_by(AgentRun.started_at.desc()).limit(30)
     runs = session.scalars(statement).all()
     return [
         AgentRunItemResponse(
@@ -1262,268 +1285,25 @@ def list_agent_runs(
     ]
 
 
-@router.get(
-    "/endpoints/{endpoint_id}/rules",
-    response_model=list[EndpointRuleItemResponse],
+# Include modular sub-routers and re-export handlers for backwards-compatible imports
+from langgraph_project.api.routes.endpoint_rules import (  # noqa: E402
+    create_endpoint_rule,
+    delete_endpoint_rule,
+    discover_endpoint_paths,
+    list_endpoint_parameters,
+    list_endpoint_rules,
+    router as endpoint_rules_router,
+    test_endpoint_rule,
 )
-def list_endpoint_rules(
-    endpoint_id: uuid.UUID,
-    session: Session = Depends(get_db_session),
-) -> list[EndpointRuleItemResponse]:
-    """List all dynamic JSON-path deterministic rules bound to an endpoint."""
-    try:
-        items = EndpointRuleService.list_endpoint_rules(session, endpoint_id)
-    except ResourceNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-    return [
-        EndpointRuleItemResponse(
-            rule_id=item.rule_id,
-            mapping_id=item.mapping_id,
-            endpoint_id=item.endpoint_id,
-            endpoint_version_id=item.endpoint_version_id,
-            metric_definition_id=item.metric_definition_id,
-            metric_key=item.metric_key,
-            name=item.name,
-            source_path=item.source_path,
-            operator=item.operator,
-            threshold=item.threshold,
-            severity=item.severity,
-            message=item.message,
-            unit=item.unit,
-            source_unit=item.source_unit,
-            when_path=item.when_path,
-            when_equals=item.when_equals,
-            monitor_interval_seconds=item.monitor_interval_seconds,
-            monitor_parameters=item.monitor_parameters,
-            monitor_enabled=item.monitor_enabled,
-            is_active=item.is_active,
-        )
-        for item in items
-    ]
-
-
-@router.post(
-    "/endpoints/{endpoint_id}/rules",
-    response_model=EndpointRuleItemResponse,
-    status_code=status.HTTP_201_CREATED,
+from langgraph_project.api.routes.monitor import (  # noqa: E402
+    check_monitor_rule_now,
+    clear_monitor_alerts,
+    get_monitor_status,
+    router as monitor_router,
+    update_monitor_rule,
 )
-def create_endpoint_rule(
-    endpoint_id: uuid.UUID,
-    payload: EndpointRuleCreateRequest,
-    session: Session = Depends(get_db_session),
-) -> EndpointRuleItemResponse:
-    """Create a dynamic JSON-path deterministic rule bound to an endpoint's active version."""
-    try:
-        item = EndpointRuleService.create_endpoint_rule(
-            session=session,
-            endpoint_id=endpoint_id,
-            source_path=payload.source_path,
-            operator=payload.operator,
-            threshold=payload.threshold,
-            severity=payload.severity,
-            message=payload.message,
-            name=payload.name,
-            metric_key=payload.metric_key,
-            unit=payload.unit,
-            source_unit=payload.source_unit,
-            when_path=payload.when_path,
-            when_equals=payload.when_equals,
-            monitor_interval_seconds=payload.monitor_interval_seconds,
-            monitor_parameters=payload.monitor_parameters,
-            monitor_enabled=payload.monitor_enabled,
-        )
-    except ResourceNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except EndpointRuleError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    return EndpointRuleItemResponse(
-        rule_id=item.rule_id,
-        mapping_id=item.mapping_id,
-        endpoint_id=item.endpoint_id,
-        endpoint_version_id=item.endpoint_version_id,
-        metric_definition_id=item.metric_definition_id,
-        metric_key=item.metric_key,
-        name=item.name,
-        source_path=item.source_path,
-        operator=item.operator,
-        threshold=item.threshold,
-        severity=item.severity,
-        message=item.message,
-        unit=item.unit,
-        source_unit=item.source_unit,
-        when_path=item.when_path,
-        when_equals=item.when_equals,
-        monitor_interval_seconds=item.monitor_interval_seconds,
-        monitor_parameters=item.monitor_parameters,
-        monitor_enabled=item.monitor_enabled,
-        is_active=item.is_active,
-    )
+router.include_router(endpoint_rules_router)
+router.include_router(monitor_router)
 
-
-@router.delete(
-    "/endpoints/{endpoint_id}/rules/{mapping_id}",
-    status_code=status.HTTP_200_OK,
-)
-def delete_endpoint_rule(
-    endpoint_id: uuid.UUID,
-    mapping_id: uuid.UUID,
-    session: Session = Depends(get_db_session),
-) -> dict[str, str]:
-    """Delete an endpoint-bound dynamic field mapping rule."""
-    try:
-        return EndpointRuleService.delete_endpoint_rule(session, endpoint_id, mapping_id)
-    except ResourceNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-
-@router.post(
-    "/endpoints/{endpoint_id}/rules/test",
-    response_model=EndpointRuleTestResponse,
-)
-def test_endpoint_rule(
-    endpoint_id: uuid.UUID,
-    payload: EndpointRuleTestRequest,
-) -> EndpointRuleTestResponse:
-    """Dry-run a JSON path extraction, unit conversion, and rule condition against a sample payload."""
-    _ = endpoint_id
-    res = EndpointRuleService.test_endpoint_rule(
-        sample_payload=payload.sample_payload,
-        source_path=payload.source_path,
-        operator=payload.operator,
-        threshold=payload.threshold,
-        severity=payload.severity,
-        message=payload.message,
-        unit=payload.unit,
-        source_unit=payload.source_unit,
-        when_path=payload.when_path,
-        when_equals=payload.when_equals,
-    )
-    return EndpointRuleTestResponse(
-        extracted_raw_value=res.extracted_raw_value,
-        evaluated_value=res.evaluated_value,
-        unit=res.unit,
-        triggered=res.triggered,
-        severity=res.severity,
-        message=res.message,
-        error=res.error,
-    )
-
-
-@router.get(
-    "/endpoints/{endpoint_id}/parameters",
-    response_model=list[EndpointParameterItemResponse],
-)
-def list_endpoint_parameters(
-    endpoint_id: uuid.UUID,
-    session: Session = Depends(get_db_session),
-) -> list[EndpointParameterItemResponse]:
-    """List active version parameters for an endpoint."""
-    try:
-        params = EndpointRuleService.list_endpoint_parameters(session, endpoint_id)
-    except ResourceNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-    return [
-        EndpointParameterItemResponse(
-            name=p.name,
-            location=p.location,
-            data_type=p.data_type,
-            is_required=p.is_required,
-            default_value=p.default_value,
-            description=p.description,
-        )
-        for p in params
-    ]
-
-
-@router.post(
-    "/endpoints/{endpoint_id}/discover-paths",
-    response_model=EndpointDiscoverPathsResponse,
-)
-def discover_endpoint_paths(
-    endpoint_id: uuid.UUID,
-    payload: EndpointDiscoverPathsRequest,
-    session: Session = Depends(get_db_session),
-    execution_service: APIExecutionService = Depends(get_execution_service),
-) -> EndpointDiscoverPathsResponse:
-    """Execute a live probe call against an endpoint and return all discoverable JSON paths."""
-    try:
-        sample_payload, paths, err = EndpointRuleService.discover_endpoint_paths(
-            session=session,
-            endpoint_id=endpoint_id,
-            execution_service=execution_service,
-            parameters=payload.parameters,
-            json_body=payload.json_body,
-        )
-    except ResourceNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-
-    return EndpointDiscoverPathsResponse(
-        sample_payload=sample_payload,
-        paths=[
-            DiscoveredPathItem(
-                path=p.path,
-                value_type=p.value_type,
-                sample_value=p.sample_value,
-            )
-            for p in paths
-        ],
-        error=err,
-    )
-
-
-@router.get("/monitor/status", response_model=MonitorStatusResponse)
-def get_monitor_status() -> MonitorStatusResponse:
-    """Retrieve background rule monitor status, per-rule last check values, and live alerts."""
-    st = monitor_service.get_status()
-    return MonitorStatusResponse(
-        running=st["running"],
-        rule_states=st["rule_states"],
-        recent_alerts=st["recent_alerts"],
-    )
-
-
-@router.post("/monitor/alerts/clear", status_code=status.HTTP_200_OK)
-def clear_monitor_alerts() -> dict[str, Any]:
-    """Clear active live alerts generated by the background rule monitor."""
-    cleared = monitor_service.clear_alerts()
-    return {"status": "cleared", "cleared_count": cleared}
-
-
-@router.post("/monitor/rules/{metric_key}/{rule_id}/check-now", status_code=status.HTTP_200_OK)
-def check_monitor_rule_now(
-    metric_key: str,
-    rule_id: str,
-    session: Session = Depends(get_db_session),
-) -> dict[str, Any]:
-    """Run an immediate evaluation of a specific monitored rule."""
-    try:
-        res = monitor_service.check_rule_now(session, metric_key, rule_id)
-    except ResourceNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return {k: v for k, v in res.items() if k != "last_checked_mono"}
-
-
-@router.patch("/monitor/rules/{metric_key}/{rule_id}", status_code=status.HTTP_200_OK)
-def update_monitor_rule(
-    metric_key: str,
-    rule_id: str,
-    payload: MonitorUpdateRequest,
-    session: Session = Depends(get_db_session),
-) -> dict[str, Any]:
-    """Pause, resume, or update polling interval/parameters for a rule."""
-    try:
-        updated = monitor_service.update_rule_monitor(
-            session,
-            metric_key,
-            rule_id,
-            monitor_enabled=payload.monitor_enabled,
-            monitor_interval_seconds=payload.monitor_interval_seconds,
-            monitor_parameters=payload.monitor_parameters,
-        )
-    except ResourceNotFoundError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    return {"status": "updated", "rule": updated}
 

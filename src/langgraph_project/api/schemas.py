@@ -77,6 +77,7 @@ class EndpointItemResponse(BaseModel):
     http_method: str
     path: str
     is_enabled: bool = True
+    retry_config: dict[str, Any] | None = None
 
 
 class CreateEndpointRequest(BaseModel):
@@ -98,6 +99,7 @@ class UpdateEndpointRequest(BaseModel):
     path: str | None = None
     is_enabled: bool | None = None
     parameters: list[ParameterInput] | None = None
+    retry_config: dict[str, Any] | None = None
 
 
 class AuthConfigInput(BaseModel):
