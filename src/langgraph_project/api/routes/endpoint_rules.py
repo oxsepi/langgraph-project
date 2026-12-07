@@ -5,7 +5,14 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from langgraph_project.api.deps.auth import (
+    ADMIN_ROLES,
+    ALL_ROLES,
+    ensure_endpoint_access,
+    get_current_user,
+)
 from langgraph_project.api.routes.agent import get_db_session, get_execution_service
+from langgraph_project.database.models.user import User
 from langgraph_project.api.schemas import (
     DiscoveredPathItem,
     EndpointDiscoverPathsRequest,
@@ -33,8 +40,10 @@ router = APIRouter(tags=["Endpoint Rules"])
 def list_endpoint_rules(
     endpoint_id: uuid.UUID,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[EndpointRuleItemResponse]:
     """List all dynamic JSON-path deterministic rules bound to an endpoint."""
+    ensure_endpoint_access(session, current_user, endpoint_id, allowed_roles=ALL_ROLES)
     try:
         items = EndpointRuleService.list_endpoint_rules(session, endpoint_id)
     except ResourceNotFoundError as exc:
@@ -76,8 +85,10 @@ def create_endpoint_rule(
     endpoint_id: uuid.UUID,
     payload: EndpointRuleCreateRequest,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> EndpointRuleItemResponse:
     """Create a dynamic JSON-path deterministic rule bound to an endpoint's active version."""
+    ensure_endpoint_access(session, current_user, endpoint_id, allowed_roles=ADMIN_ROLES)
     try:
         item = EndpointRuleService.create_endpoint_rule(
             session=session,
@@ -134,8 +145,10 @@ def delete_endpoint_rule(
     endpoint_id: uuid.UUID,
     mapping_id: uuid.UUID,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     """Delete an endpoint-bound dynamic field mapping rule."""
+    ensure_endpoint_access(session, current_user, endpoint_id, allowed_roles=ADMIN_ROLES)
     try:
         return EndpointRuleService.delete_endpoint_rule(session, endpoint_id, mapping_id)
     except ResourceNotFoundError as exc:
@@ -149,9 +162,11 @@ def delete_endpoint_rule(
 def test_endpoint_rule(
     endpoint_id: uuid.UUID,
     payload: EndpointRuleTestRequest,
+    session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> EndpointRuleTestResponse:
     """Dry-run a JSON path extraction, unit conversion, and rule condition against a sample payload."""
-    _ = endpoint_id
+    ensure_endpoint_access(session, current_user, endpoint_id, allowed_roles=ALL_ROLES)
     res = EndpointRuleService.test_endpoint_rule(
         sample_payload=payload.sample_payload,
         source_path=payload.source_path,
@@ -182,8 +197,10 @@ def test_endpoint_rule(
 def list_endpoint_parameters(
     endpoint_id: uuid.UUID,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[EndpointParameterItemResponse]:
     """List active version parameters for an endpoint."""
+    ensure_endpoint_access(session, current_user, endpoint_id, allowed_roles=ALL_ROLES)
     try:
         params = EndpointRuleService.list_endpoint_parameters(session, endpoint_id)
     except ResourceNotFoundError as exc:
@@ -211,8 +228,10 @@ def discover_endpoint_paths(
     payload: EndpointDiscoverPathsRequest,
     session: Session = Depends(get_db_session),
     execution_service: APIExecutionService = Depends(get_execution_service),
+    current_user: User = Depends(get_current_user),
 ) -> EndpointDiscoverPathsResponse:
     """Execute a live probe call against an endpoint and return all discoverable JSON paths."""
+    ensure_endpoint_access(session, current_user, endpoint_id, allowed_roles=ALL_ROLES)
     try:
         sample_payload, paths, err = EndpointRuleService.discover_endpoint_paths(
             session=session,

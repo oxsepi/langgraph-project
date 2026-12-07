@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from langgraph_project.api.routes import agent, health, workspaces
+from langgraph_project.api.routes import agent, auth, health, workspaces
 from langgraph_project.application.monitor_service import monitor_service
 
 
@@ -45,6 +45,7 @@ def create_app() -> FastAPI:
 
     # Register routers
     app.include_router(health.router, prefix="/api")
+    app.include_router(auth.router, prefix="/api")
     app.include_router(agent.router, prefix="/api")
     app.include_router(workspaces.router, prefix="/api")
 

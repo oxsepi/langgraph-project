@@ -11,6 +11,15 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from langgraph_project.api.deps.auth import (
+    ADMIN_ROLES,
+    ALL_ROLES,
+    ensure_endpoint_access,
+    ensure_source_access,
+    ensure_workspace_access,
+    get_current_user,
+    list_accessible_workspace_ids,
+)
 from langgraph_project.api.routes.agent import get_db_session, get_execution_service, get_safety_rules
 from langgraph_project.api.schemas import (
     APISourceItemResponse,
@@ -18,6 +27,7 @@ from langgraph_project.api.schemas import (
     AuditEventItemResponse,
     CreateAPISourceRequest,
     CreateEndpointRequest,
+    CreateWorkspaceRequest,
     DiscoveredPathItem,
     EndpointDiscoverPathsRequest,
     EndpointDiscoverPathsResponse,
@@ -50,6 +60,7 @@ from langgraph_project.graph.llm import (
     normalize_llm_config,
 )
 from langgraph_project.application.api_execution_service import APIExecutionService
+from langgraph_project.application.auth_service import create_user_workspace
 from langgraph_project.application.endpoint_rule_service import (
     EndpointRuleError,
     EndpointRuleService,
@@ -70,6 +81,7 @@ from langgraph_project.database.models.api_endpoint import (
 from langgraph_project.database.models.api_source import APIAuthConfig, APISource
 from langgraph_project.database.models.audit_event import AuditEvent
 from langgraph_project.database.models.metric_definition import MetricDefinition
+from langgraph_project.database.models.user import User
 from langgraph_project.database.models.workspace import Workspace
 from langgraph_project.database.repositories.endpoint_repository import EndpointRepository
 from langgraph_project.processing.rule_engine import RuleDefinition
@@ -115,13 +127,17 @@ def _serialize_workspace_llm_config(raw: Any) -> LLMConfigResponse:
 @router.get("/workspaces", response_model=list[WorkspaceItemResponse])
 def list_workspaces(
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[WorkspaceItemResponse]:
-    """Retrieve all active workspaces available for agent queries."""
-    statement = (
-        select(Workspace)
-        .where(Workspace.status == "active")
-        .order_by(Workspace.name)
-    )
+    """Retrieve active workspaces accessible to the authenticated user."""
+    statement = select(Workspace).where(Workspace.status == "active")
+    if isinstance(current_user, User):
+        accessible_ids = list_accessible_workspace_ids(session, current_user)
+        if accessible_ids is not None:
+            if not accessible_ids:
+                return []
+            statement = statement.where(Workspace.id.in_(accessible_ids))
+    statement = statement.order_by(Workspace.name)
     workspaces = session.scalars(statement).all()
     return [
         WorkspaceItemResponse(
@@ -137,13 +153,44 @@ def list_workspaces(
     ]
 
 
+@router.post(
+    "/workspaces",
+    response_model=WorkspaceItemResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_workspace(
+    payload: CreateWorkspaceRequest,
+    session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
+) -> WorkspaceItemResponse:
+    """Create a new isolated workspace owned by the authenticated user."""
+    workspace = create_user_workspace(
+        session,
+        user=current_user,
+        name=payload.name.strip(),
+        description=payload.description.strip() if payload.description else None,
+    )
+    session.commit()
+    return WorkspaceItemResponse(
+        id=workspace.id,
+        name=workspace.name,
+        slug=workspace.slug,
+        description=workspace.description,
+        system_prompt=workspace.system_prompt,
+        llm_config=_serialize_workspace_llm_config(getattr(workspace, "llm_config", None)),
+        status=workspace.status,
+    )
+
+
 @router.patch("/workspaces/{workspace_id}", response_model=WorkspaceItemResponse)
 def update_workspace(
     workspace_id: uuid.UUID,
     payload: UpdateWorkspaceRequest,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> WorkspaceItemResponse:
     """Update workspace properties including name, description, custom system prompt, and LLM provider."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ADMIN_ROLES)
     workspace = session.scalars(
         select(Workspace).where(Workspace.id == workspace_id)
     ).first()
@@ -210,8 +257,10 @@ def test_workspace_llm(
     workspace_id: uuid.UUID,
     payload: LLMConfigInput,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> LLMTestResponse:
     """Test connectivity and credentials for a candidate LLM configuration before saving."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ADMIN_ROLES)
     import time
     from langchain_core.messages import HumanMessage
 
@@ -265,8 +314,10 @@ def test_workspace_llm(
 def list_workspace_sources(
     workspace_id: uuid.UUID,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[APISourceItemResponse]:
     """List all API Sources configured within the specified workspace with auth metadata."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ALL_ROLES)
     sources = session.scalars(
         select(APISource)
         .where(APISource.workspace_id == workspace_id)
@@ -320,8 +371,10 @@ def create_workspace_source(
     workspace_id: uuid.UUID,
     payload: CreateAPISourceRequest,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> APISourceItemResponse:
     """Register a new API Source with credentials/auth, optional endpoints, and safety rules."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ADMIN_ROLES)
     workspace = session.scalars(
         select(Workspace).where(Workspace.id == workspace_id)
     ).first()
@@ -512,8 +565,10 @@ def preview_openapi_source_import(
     workspace_id: uuid.UUID,
     file: UploadFile = File(...),
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> OpenAPIPreviewResponse:
     """Dry-run preview of an OpenAPI/Swagger JSON or YAML file before registering endpoints."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ADMIN_ROLES)
     workspace = session.scalars(
         select(Workspace).where(Workspace.id == workspace_id)
     ).first()
@@ -590,8 +645,10 @@ def import_openapi_source(
     secret_ref: Annotated[str | None, Form()] = None,
     secret_value: Annotated[str | None, Form()] = None,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> APISourceItemResponse:
     """Import an OpenAPI/Swagger JSON or YAML file as an APISource with selected endpoints."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ADMIN_ROLES)
     raw_bytes = file.file.read()
     try:
         parsed = OpenAPIImportService.parse_spec_bytes(raw_bytes, filename=file.filename)
@@ -671,8 +728,10 @@ def preview_openapi_url_import(
     workspace_id: uuid.UUID,
     payload: OpenAPIURLPreviewRequest,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> OpenAPIPreviewResponse:
     """Dry-run preview of a remote OpenAPI/Swagger/Postman specification fetched from a URL."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ADMIN_ROLES)
     workspace = session.scalars(
         select(Workspace).where(Workspace.id == workspace_id)
     ).first()
@@ -736,8 +795,10 @@ def import_openapi_url_source(
     workspace_id: uuid.UUID,
     payload: OpenAPIURLImportRequest,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> APISourceItemResponse:
     """Import an OpenAPI/Swagger/Postman specification directly from an HTTP(S) URL."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ADMIN_ROLES)
     try:
         parsed = OpenAPIImportService.fetch_spec_from_url(payload.url)
     except OpenAPIImportError as exc:
@@ -795,8 +856,10 @@ def import_openapi_url_source(
 def list_workspace_endpoints(
     workspace_id: uuid.UUID,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[EndpointItemResponse]:
     """List all API endpoints (both enabled and disabled) configured for this workspace."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ALL_ROLES)
     repo = EndpointRepository(session)
     endpoints = repo.list_all_by_workspace(workspace_id)
     if not isinstance(endpoints, list):
@@ -832,8 +895,10 @@ def create_workspace_endpoint(
     workspace_id: uuid.UUID,
     payload: CreateEndpointRequest,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> EndpointItemResponse:
     """Register a new API endpoint dynamically within the specified workspace."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ADMIN_ROLES)
     workspace = session.scalars(
         select(Workspace).where(Workspace.id == workspace_id)
     ).first()
@@ -928,8 +993,10 @@ def create_source_endpoint(
     source_id: uuid.UUID,
     payload: CreateEndpointRequest,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> EndpointItemResponse:
     """Register a new API endpoint directly under a specific API source."""
+    ensure_source_access(session, current_user, source_id, allowed_roles=ADMIN_ROLES)
     source = session.scalars(select(APISource).where(APISource.id == source_id)).first()
     if not source:
         raise HTTPException(
@@ -1032,8 +1099,10 @@ def _purge_endpoints(session: Session, endpoint_ids: Sequence[uuid.UUID]) -> Non
 def delete_api_source(
     source_id: uuid.UUID,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Delete an API source, its endpoints, auth configs, and executions."""
+    ensure_source_access(session, current_user, source_id, allowed_roles=ADMIN_ROLES)
     source = session.scalars(select(APISource).where(APISource.id == source_id)).first()
     if not source:
         raise HTTPException(
@@ -1075,8 +1144,10 @@ def delete_api_source(
 def delete_endpoint(
     endpoint_id: uuid.UUID,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Delete a specific API endpoint and its versions/parameters."""
+    ensure_endpoint_access(session, current_user, endpoint_id, allowed_roles=ADMIN_ROLES)
     endpoint = session.scalars(select(APIEndpoint).where(APIEndpoint.id == endpoint_id)).first()
     if not endpoint:
         raise HTTPException(
@@ -1114,8 +1185,10 @@ def update_endpoint(
     endpoint_id: uuid.UUID,
     payload: UpdateEndpointRequest,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> EndpointItemResponse:
     """Update an existing API endpoint, its active version path/method, and parameters."""
+    ensure_endpoint_access(session, current_user, endpoint_id, allowed_roles=ADMIN_ROLES)
     endpoint = session.scalars(select(APIEndpoint).where(APIEndpoint.id == endpoint_id)).first()
     if not endpoint:
         raise HTTPException(
@@ -1196,9 +1269,19 @@ def list_safety_rules(
     workspace_id: uuid.UUID | None = None,
     safety_rules: dict[str, Sequence[RuleDefinition]] = Depends(get_safety_rules),
     session: Session | None = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[RuleItemResponse]:
     """List declarative safety rules currently enforced on incoming tool telemetry."""
     from langgraph_project.database.models.api_field_mapping import APIFieldMapping
+
+    accessible_ids: set[uuid.UUID] | None = None
+    if isinstance(current_user, User) and session is not None:
+        if workspace_id is not None:
+            ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ALL_ROLES)
+        else:
+            accessible_ids = list_accessible_workspace_ids(session, current_user)
+            if accessible_ids is not None and not accessible_ids:
+                return []
 
     mapping_meta_by_metric: dict[str, tuple[str | None, str | None, str | None]] = {}
     metric_workspaces: dict[str, set[uuid.UUID]] = {}
@@ -1208,6 +1291,7 @@ def list_safety_rules(
                 select(
                     MetricDefinition.key,
                     MetricDefinition.unit,
+                    MetricDefinition.workspace_id,
                     APIFieldMapping.source_path,
                     APIEndpoint.operation_key,
                     APISource.workspace_id,
@@ -1218,9 +1302,11 @@ def list_safety_rules(
                 .outerjoin(APISource, APIEndpoint.api_source_id == APISource.id)
                 .where(MetricDefinition.is_active.is_(True))
             )
-            for m_key, m_unit, s_path, op_key, ws_id in session.execute(stmt).all():
+            for m_key, m_unit, m_ws_id, s_path, op_key, ws_id in session.execute(stmt).all():
                 if m_key not in mapping_meta_by_metric:
                     mapping_meta_by_metric[m_key] = (m_unit, s_path, op_key)
+                if m_ws_id is not None:
+                    metric_workspaces.setdefault(m_key, set()).add(m_ws_id)
                 if ws_id is not None:
                     metric_workspaces.setdefault(m_key, set()).add(ws_id)
         except Exception:
@@ -1228,9 +1314,12 @@ def list_safety_rules(
 
     rule_items: list[RuleItemResponse] = []
     for metric_name, rules in safety_rules.items():
+        ws_set = metric_workspaces.get(metric_name)
         if workspace_id is not None:
-            ws_set = metric_workspaces.get(metric_name)
             if ws_set is not None and workspace_id not in ws_set:
+                continue
+        elif accessible_ids is not None:
+            if ws_set is not None and not (ws_set & accessible_ids):
                 continue
         m_unit, s_path, op_key = mapping_meta_by_metric.get(metric_name, (None, None, None))
         for r in rules:
@@ -1260,8 +1349,15 @@ def delete_safety_rule(
     metric_key: str,
     rule_id: str,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     """Delete a declarative safety rule by metric key and rule ID."""
+    if isinstance(current_user, User) and not current_user.is_platform_admin:
+        metric = session.scalars(
+            select(MetricDefinition).where(MetricDefinition.key == metric_key)
+        ).first()
+        if metric is not None and metric.workspace_id is not None:
+            ensure_workspace_access(session, current_user, metric.workspace_id, allowed_roles=ADMIN_ROLES)
     try:
         return EndpointRuleService.delete_rule_by_id(session, metric_key, rule_id)
     except ResourceNotFoundError as exc:
@@ -1277,8 +1373,10 @@ def create_workspace_rule(
     workspace_id: uuid.UUID,
     payload: RuleInput,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> RuleItemResponse:
     """Register or append a safety rule for a metric within the workspace."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ADMIN_ROLES)
     workspace = session.scalars(
         select(Workspace).where(Workspace.id == workspace_id)
     ).first()
@@ -1346,13 +1444,21 @@ def list_audit_events(
     severity: str | None = None,
     workspace_id: uuid.UUID | None = None,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[AuditEventItemResponse]:
     """Retrieve immutable security audit trail events."""
     statement = select(AuditEvent)
     if severity:
         statement = statement.where(AuditEvent.severity == severity.upper())
     if workspace_id is not None:
+        ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ALL_ROLES)
         statement = statement.where(AuditEvent.workspace_id == workspace_id)
+    elif isinstance(current_user, User):
+        accessible_ids = list_accessible_workspace_ids(session, current_user)
+        if accessible_ids is not None:
+            if not accessible_ids:
+                return []
+            statement = statement.where(AuditEvent.workspace_id.in_(accessible_ids))
     statement = statement.order_by(AuditEvent.created_at.desc()).limit(50)
     events = session.scalars(statement).all()
     return [
@@ -1374,11 +1480,19 @@ def list_audit_events(
 def list_agent_runs(
     workspace_id: uuid.UUID | None = None,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[AgentRunItemResponse]:
     """Retrieve execution history of previous agent sessions."""
     statement = select(AgentRun)
     if workspace_id is not None:
+        ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ALL_ROLES)
         statement = statement.where(AgentRun.workspace_id == workspace_id)
+    elif isinstance(current_user, User):
+        accessible_ids = list_accessible_workspace_ids(session, current_user)
+        if accessible_ids is not None:
+            if not accessible_ids:
+                return []
+            statement = statement.where(AgentRun.workspace_id.in_(accessible_ids))
     statement = statement.order_by(AgentRun.started_at.desc()).limit(30)
     runs = session.scalars(statement).all()
     return [

@@ -23,7 +23,7 @@ import {
   fetchAgentRuns,
 } from "../api/client";
 
-export function useWorkspaceData(activeTab: TabType) {
+export function useWorkspaceData(activeTab: TabType, isAuthenticated: boolean) {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [isRefreshingHealth, setIsRefreshingHealth] = useState(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
@@ -82,6 +82,19 @@ export function useWorkspaceData(activeTab: TabType) {
 
   // Initial platform bootstrap
   useEffect(() => {
+    if (!isAuthenticated) {
+      setWorkspaces([]);
+      setSelectedWorkspaceId("");
+      setEndpoints([]);
+      setApiSources([]);
+      setSafetyRules([]);
+      setMonitorStatus(null);
+      setAuditEvents([]);
+      setAgentRuns([]);
+      setIsLoading(false);
+      return;
+    }
+
     let isMounted = true;
 
     async function initializePlatform() {
@@ -102,6 +115,8 @@ export function useWorkspaceData(activeTab: TabType) {
           fetchSafetyRules(firstId).then((r) => isMounted && setSafetyRules(r)).catch(() => {});
           loadAuditData(firstId);
         } else {
+          setWorkspaces([]);
+          setSelectedWorkspaceId("");
           fetchSafetyRules().then((r) => isMounted && setSafetyRules(r)).catch(() => {});
           loadAuditData();
         }
@@ -116,11 +131,11 @@ export function useWorkspaceData(activeTab: TabType) {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [isAuthenticated]);
 
   // Reload workspace-scoped endpoints, sources, rules, and audit when workspace changes
   useEffect(() => {
-    if (!selectedWorkspaceId) {
+    if (!isAuthenticated || !selectedWorkspaceId) {
       setEndpoints([]);
       setApiSources([]);
       return;
@@ -147,19 +162,21 @@ export function useWorkspaceData(activeTab: TabType) {
     return () => {
       isMounted = false;
     };
-  }, [selectedWorkspaceId, loadSourcesData, loadAuditData]);
+  }, [isAuthenticated, selectedWorkspaceId, loadSourcesData, loadAuditData]);
 
   // Refresh audit & rules when switching to audit tab
   useEffect(() => {
+    if (!isAuthenticated) return;
     if (activeTab === "audit") {
       loadAuditData();
       fetchSafetyRules(selectedWorkspaceId || undefined).then(setSafetyRules).catch(() => {});
       fetchMonitorStatus().then(setMonitorStatus).catch(() => {});
     }
-  }, [activeTab, loadAuditData, selectedWorkspaceId]);
+  }, [isAuthenticated, activeTab, loadAuditData, selectedWorkspaceId]);
 
   // Poll background scheduled rule monitor status every 10s
   useEffect(() => {
+    if (!isAuthenticated) return;
     let active = true;
     const poll = () => {
       fetchMonitorStatus()
@@ -174,7 +191,7 @@ export function useWorkspaceData(activeTab: TabType) {
       active = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [isAuthenticated]);
 
   return {
     health,

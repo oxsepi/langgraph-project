@@ -1,4 +1,5 @@
 import { AgentStreamEvent, AgentQueryRequest } from "../types/agent";
+import { getAuthToken } from "./authStorage";
 
 export interface StreamCallbacks {
   onEvent: (event: AgentStreamEvent) => void;
@@ -24,7 +25,9 @@ export function streamAgentQuery(
     }
 
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${protocol}//${window.location.host}/api/agent/ws/stream`;
+    const token = getAuthToken();
+    const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : "";
+    const wsUrl = `${protocol}//${window.location.host}/api/agent/ws/stream${tokenQuery}`;
     const ws = new WebSocket(wsUrl);
 
     let settled = false;

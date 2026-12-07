@@ -14,6 +14,13 @@ import threading
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy.orm import Session
 
+from langgraph_project.api.deps.auth import (
+    OPERATOR_ROLES,
+    ensure_workspace_access,
+    get_current_user,
+    get_db_session,
+    get_user_from_token,
+)
 from langgraph_project.api.schemas import (
     AgentAlert,
     AgentQueryRequest,
@@ -26,6 +33,7 @@ from langgraph_project.application.conversation_service import ConversationMemor
 from langgraph_project.database.connection import session_scope
 from langgraph_project.database.models.agent_run import AgentRun, AgentRunStep
 from langgraph_project.database.models.audit_event import AuditEvent
+from langgraph_project.database.models.user import User
 from langgraph_project.graph.builder import build_agent_graph
 from langgraph_project.graph.llm import build_chat_model, get_local_chat_model
 from langgraph_project.database.models.metric_definition import MetricDefinition
@@ -76,6 +84,7 @@ def save_agent_run_and_audit(
     latency_ms: float | None = None,
     error_message: str | None = None,
     session_id: uuid.UUID | None = None,
+    user_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """Persist an agent execution run, its individual steps, and corresponding audit events."""
     try:
@@ -93,6 +102,7 @@ def save_agent_run_and_audit(
             run = AgentRun(
                 id=run_id,
                 workspace_id=workspace_id,
+                user_id=user_id,
                 session_id=session_id,
                 prompt=prompt,
                 status=run_status,
@@ -161,12 +171,6 @@ def save_agent_run_and_audit(
     except Exception as e:
         print("Failed to persist agent run or audit event:", e)
         return uuid.uuid4()
-
-
-def get_db_session() -> Generator[Session, None, None]:
-    """Provide scoped database session."""
-    with session_scope() as session:
-        yield session
 
 
 def get_execution_service() -> APIExecutionService:
@@ -254,8 +258,11 @@ def execute_agent_query(
     execution_service: APIExecutionService = Depends(get_execution_service),
     chat_model: Any = Depends(get_chat_model),
     safety_rules: dict[str, Sequence[RuleDefinition]] = Depends(get_safety_rules),
+    current_user: User = Depends(get_current_user),
 ) -> AgentQueryResponse:
     """Execute LangGraph agent workflow with dynamic workspace tools and declarative safety guards."""
+    ensure_workspace_access(session, current_user, request.workspace_id, allowed_roles=OPERATOR_ROLES)
+    actor_user_id = current_user.id if isinstance(current_user, User) else None
     start_time = time.perf_counter()
     try:
         tools = load_workspace_tools(
@@ -317,6 +324,7 @@ def execute_agent_query(
             latency_ms=latency,
             error_message=str(exc),
             session_id=request.session_id,
+            user_id=actor_user_id,
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -369,6 +377,7 @@ def execute_agent_query(
         final_response=final_answer,
         latency_ms=latency,
         session_id=request.session_id,
+        user_id=actor_user_id,
     )
 
     return AgentQueryResponse(
@@ -502,6 +511,7 @@ def generate_agent_events(
     session_id: uuid.UUID | None = None,
     prompt: str = "",
     context_meta: dict[str, Any] | None = None,
+    user_id: uuid.UUID | None = None,
 ) -> Generator[str, None, None]:
     """Yield Server-Sent Events (SSE) representing agent execution steps and persist observability logs."""
     prompt_str = prompt or (initial_state["messages"][-1].content if initial_state.get("messages") else "")
@@ -657,6 +667,7 @@ def generate_agent_events(
             final_response=last_ai_content or "Execution completed.",
             latency_ms=latency,
             session_id=session_id,
+            user_id=user_id,
         )
 
         yield f"data: {json.dumps({'event': 'completed', 'workspace_id': str(workspace_id), 'session_id': str(session_id) if session_id else None}, ensure_ascii=False)}\n\n"
@@ -673,6 +684,7 @@ def generate_agent_events(
             latency_ms=latency,
             error_message=str(exc),
             session_id=session_id,
+            user_id=user_id,
         )
         err_payload = {"event": "error", "message": str(exc)}
         yield f"data: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
@@ -686,8 +698,11 @@ def stream_agent_query(
     execution_service: APIExecutionService = Depends(get_execution_service),
     chat_model: Any = Depends(get_chat_model),
     safety_rules: dict[str, Sequence[RuleDefinition]] = Depends(get_safety_rules),
+    current_user: User = Depends(get_current_user),
 ) -> StreamingResponse:
     """Stream LangGraph agent reasoning events as Server-Sent Events (SSE)."""
+    ensure_workspace_access(session, current_user, request.workspace_id, allowed_roles=OPERATOR_ROLES)
+    actor_user_id = current_user.id if isinstance(current_user, User) else None
     tools = load_workspace_tools(
         session=session,
         workspace_id=request.workspace_id,
@@ -753,6 +768,7 @@ def stream_agent_query(
             session_id=request.session_id,
             prompt=request.prompt,
             context_meta=context_meta,
+            user_id=actor_user_id,
         )
 
     async def flush_each_event() -> AsyncIterator[str]:
@@ -835,10 +851,31 @@ async def websocket_stream_agent_query(websocket: WebSocket) -> None:
 
     execution_service = get_execution_service()
     chat_model = get_chat_model()
+    ws_token = websocket.query_params.get("token") or (
+        raw_payload.get("token") if isinstance(raw_payload, dict) else None
+    )
+    ws_user_id: uuid.UUID | None = None
 
     # Load workspace context in a short-lived DB session before starting the stream
     try:
         with session_scope() as session:
+            ws_user = get_user_from_token(session, ws_token)
+            if ws_user is None:
+                await websocket.send_json({"event": "error", "message": "Authentication required."})
+                await websocket.send_json({"event": "done"})
+                await websocket.close(code=1008)
+                return
+            try:
+                ensure_workspace_access(
+                    session, ws_user, request.workspace_id, allowed_roles=OPERATOR_ROLES
+                )
+            except HTTPException as auth_exc:
+                await websocket.send_json({"event": "error", "message": str(auth_exc.detail)})
+                await websocket.send_json({"event": "done"})
+                await websocket.close(code=1008)
+                return
+            ws_user_id = ws_user.id
+
             safety_rules = get_safety_rules(session)
             tools = load_workspace_tools(
                 session=session,
@@ -919,6 +956,7 @@ async def websocket_stream_agent_query(websocket: WebSocket) -> None:
                 session_id=request.session_id,
                 prompt=request.prompt,
                 context_meta=context_meta,
+                user_id=ws_user_id,
             ):
                 if stop_event.is_set():
                     break

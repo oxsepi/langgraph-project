@@ -8,7 +8,13 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from langgraph_project.api.deps.auth import (
+    ALL_ROLES,
+    ensure_workspace_access,
+    get_current_user,
+)
 from langgraph_project.api.routes.agent import get_db_session
+from langgraph_project.database.models.user import User
 from langgraph_project.database.models.workspace import Workspace
 from langgraph_project.database.repositories.measurement_repository import MeasurementRepository
 
@@ -44,8 +50,10 @@ class MeasurementPointResponse(BaseModel):
 def list_workspace_measurement_metrics(
     workspace_id: uuid.UUID,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[MeasurementMetricSummaryResponse]:
     """List distinct metrics and entities that have recorded historical measurements."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ALL_ROLES)
     ws = session.scalars(select(Workspace).where(Workspace.id == workspace_id)).first()
     if not ws:
         raise HTTPException(
@@ -68,8 +76,10 @@ def list_workspace_measurements(
     hours: int = 24,
     limit: int = 500,
     session: Session = Depends(get_db_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[MeasurementPointResponse]:
     """Retrieve historical time-series measurement points for charting and trend analysis."""
+    ensure_workspace_access(session, current_user, workspace_id, allowed_roles=ALL_ROLES)
     ws = session.scalars(select(Workspace).where(Workspace.id == workspace_id)).first()
     if not ws:
         raise HTTPException(

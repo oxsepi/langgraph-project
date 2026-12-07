@@ -1,14 +1,18 @@
 import React from "react";
-import { Cpu, Database, Server, RefreshCw, Layers } from "lucide-react";
+import { Cpu, Database, Server, RefreshCw, Layers, Plus, LogOut, User } from "lucide-react";
 import { HealthStatus, WorkspaceItem } from "../../types/workspace";
+import { AuthUser } from "../../api/authStorage";
 
 interface HeaderProps {
   health: HealthStatus | null;
   workspaces: WorkspaceItem[];
   selectedWorkspaceId: string;
   onSelectWorkspace: (id: string) => void;
+  onOpenCreateWorkspace: () => void;
   onRefreshHealth: () => void;
   isRefreshingHealth: boolean;
+  currentUser: AuthUser;
+  onLogout: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -16,8 +20,11 @@ export const Header: React.FC<HeaderProps> = ({
   workspaces,
   selectedWorkspaceId,
   onSelectWorkspace,
+  onOpenCreateWorkspace,
   onRefreshHealth,
   isRefreshingHealth,
+  currentUser,
+  onLogout,
 }) => {
   const isHealthy = health?.status === "healthy";
   const isDbConnected = health?.database_connected ?? false;
@@ -56,7 +63,7 @@ export const Header: React.FC<HeaderProps> = ({
           <select
             value={selectedWorkspaceId}
             onChange={(e) => onSelectWorkspace(e.target.value)}
-            className="tactile-concave text-xs text-gray-100 py-2 px-3 pr-8 rounded-lg border border-surface-border focus:outline-none focus:border-brand-500 font-mono cursor-pointer appearance-none min-w-[240px]"
+            className="tactile-concave text-xs text-gray-100 py-2 px-3 pr-8 rounded-lg border border-surface-border focus:outline-none focus:border-brand-500 font-mono cursor-pointer appearance-none min-w-[220px]"
           >
             {workspaces.length === 0 ? (
               <option value="">No workspaces available</option>
@@ -74,6 +81,15 @@ export const Header: React.FC<HeaderProps> = ({
             </svg>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={onOpenCreateWorkspace}
+          title="Create a new isolated workspace"
+          className="tactile-btn px-2.5 py-2 rounded-lg border border-surface-border text-xs font-mono text-brand-400 hover:text-brand-300 flex items-center space-x-1 cursor-pointer transition-all"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>New</span>
+        </button>
       </div>
 
       {/* Right: Telemetry & Connection Indicators */}
@@ -122,6 +138,23 @@ export const Header: React.FC<HeaderProps> = ({
           className="tactile-btn p-2 rounded-lg border border-surface-border text-gray-400 hover:text-white cursor-pointer transition-all disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingHealth ? "animate-spin text-brand-400" : ""}`} />
+        </button>
+
+        {/* User Badge & Logout */}
+        <div
+          className="tactile-convex-sm px-2.5 py-1.5 rounded-lg border border-surface-border flex items-center space-x-2"
+          title={`${currentUser.full_name} (${currentUser.email})`}
+        >
+          <User className="w-3.5 h-3.5 text-brand-400" />
+          <span className="text-gray-200 truncate max-w-[110px]">{currentUser.full_name}</span>
+        </div>
+        <button
+          type="button"
+          onClick={onLogout}
+          title="Sign out"
+          className="tactile-btn p-2 rounded-lg border border-surface-border text-gray-400 hover:text-red-400 cursor-pointer transition-all"
+        >
+          <LogOut className="w-3.5 h-3.5" />
         </button>
       </div>
     </header>

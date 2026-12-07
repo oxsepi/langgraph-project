@@ -1,6 +1,14 @@
-import React, { Suspense, useState, useCallback, useRef } from "react";
+import React, { Suspense, useState, useCallback, useRef, useEffect } from "react";
 import { flushSync } from "react-dom";
 import { Header } from "./components/layout/Header";
+import { LoginScreen } from "./components/auth/LoginScreen";
+import {
+  AuthUser,
+  clearAuthSession,
+  getAuthToken,
+  getStoredAuthUser,
+  onUnauthorized,
+} from "./api/authStorage";
 import { Navbar, TabType } from "./components/layout/Navbar";
 import { PromptConsole } from "./components/operation/PromptConsole";
 import { SafetyAlertBanner } from "./components/operation/SafetyAlertBanner";
@@ -45,6 +53,8 @@ import {
   updateEndpoint,
   updateWorkspace,
   testWorkspaceLLM,
+  fetchCurrentUser,
+  createWorkspace,
 } from "./api/client";
 import { streamAgentQuery } from "./api/stream";
 import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key, Upload, Trash2, Clock, Play, Pause, X, Cpu } from "lucide-react";
@@ -70,6 +80,48 @@ const EndpointRulesModal = React.lazy(() =>
 );
 
 export default function App(): JSX.Element {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredAuthUser());
+  const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(() => Boolean(getAuthToken()));
+  const [isCreateWorkspaceModalOpen, setIsCreateWorkspaceModalOpen] = useState(false);
+  const [newWorkspaceName, setNewWorkspaceName] = useState("");
+  const [newWorkspaceDesc, setNewWorkspaceDesc] = useState("");
+  const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = onUnauthorized(() => {
+      setAuthUser(null);
+      setIsCheckingAuth(false);
+    });
+
+    const token = getAuthToken();
+    if (!token) {
+      setAuthUser(null);
+      setIsCheckingAuth(false);
+      return unsubscribe;
+    }
+
+    let mounted = true;
+    fetchCurrentUser()
+      .then((user) => {
+        if (mounted) {
+          setAuthUser(user);
+          setIsCheckingAuth(false);
+        }
+      })
+      .catch(() => {
+        clearAuthSession();
+        if (mounted) {
+          setAuthUser(null);
+          setIsCheckingAuth(false);
+        }
+      });
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
+
   const [activeTab, setActiveTab] = useState<TabType>("operation");
   const {
     health,
@@ -92,7 +144,7 @@ export default function App(): JSX.Element {
     isRefreshingAudit,
     loadAuditData,
     isLoading,
-  } = useWorkspaceData(activeTab);
+  } = useWorkspaceData(activeTab, Boolean(authUser));
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [targetAddEndpointSource, setTargetAddEndpointSource] = useState<APISourceItem | null>(null);
@@ -725,7 +777,53 @@ export default function App(): JSX.Element {
     setIsAddModalOpen(true);
   };
 
+  const handleLogout = useCallback(() => {
+    clearAuthSession();
+    setAuthUser(null);
+    setExecutionSteps([]);
+    setMissionPlan([]);
+    setFinalResponse("");
+    setAlerts([]);
+    setHasCriticalViolation(false);
+  }, []);
+
+  const handleCreateWorkspaceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newWorkspaceName.trim() || isCreatingWorkspace) return;
+    setIsCreatingWorkspace(true);
+    try {
+      const created = await createWorkspace({
+        name: newWorkspaceName.trim(),
+        description: newWorkspaceDesc.trim() || undefined,
+      });
+      setWorkspaces((prev) => [...prev, created]);
+      setSelectedWorkspaceId(created.id);
+      setNewWorkspaceName("");
+      setNewWorkspaceDesc("");
+      setIsCreateWorkspaceModalOpen(false);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to create workspace.");
+    } finally {
+      setIsCreatingWorkspace(false);
+    }
+  };
+
   const activeWorkspace = workspaces.find((w) => w.id === selectedWorkspaceId);
+
+  if (isCheckingAuth) {
+    return (
+      <div className="min-h-screen bg-surface-base text-gray-100 flex items-center justify-center font-mono">
+        <div className="tactile-convex p-8 rounded-2xl flex items-center space-x-4 border border-surface-border">
+          <div className="w-5 h-5 rounded-full border-2 border-brand-500 border-t-transparent animate-spin" />
+          <span className="text-sm text-gray-400">Verifying session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return <LoginScreen onAuthenticated={(user) => setAuthUser(user)} />;
+  }
 
   return (
     <div className="min-h-screen bg-surface-base text-gray-100 flex flex-col font-sans selection:bg-brand-600 selection:text-white">
@@ -735,9 +833,75 @@ export default function App(): JSX.Element {
         workspaces={workspaces}
         selectedWorkspaceId={selectedWorkspaceId}
         onSelectWorkspace={setSelectedWorkspaceId}
+        onOpenCreateWorkspace={() => setIsCreateWorkspaceModalOpen(true)}
         onRefreshHealth={refreshHealth}
         isRefreshingHealth={isRefreshingHealth}
+        currentUser={authUser}
+        onLogout={handleLogout}
       />
+
+      {isCreateWorkspaceModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md tactile-convex rounded-2xl border border-surface-border p-6 space-y-4 font-mono">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-white uppercase tracking-wider">
+                Create Isolated Workspace
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsCreateWorkspaceModalOpen(false)}
+                className="text-gray-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateWorkspaceSubmit} className="space-y-4">
+              <div>
+                <label className="block text-[11px] text-gray-400 uppercase mb-1">
+                  Workspace Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={newWorkspaceName}
+                  onChange={(e) => setNewWorkspaceName(e.target.value)}
+                  placeholder="e.g. IoT Fleet Telemetry"
+                  className="w-full tactile-concave rounded-lg border border-surface-border px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-gray-400 uppercase mb-1">
+                  Description (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={newWorkspaceDesc}
+                  onChange={(e) => setNewWorkspaceDesc(e.target.value)}
+                  placeholder="Purpose and scope of this workspace..."
+                  className="w-full tactile-concave rounded-lg border border-surface-border px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
+                />
+              </div>
+              <div className="flex justify-end space-x-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsCreateWorkspaceModalOpen(false)}
+                  className="px-3 py-2 rounded-lg border border-surface-border text-xs text-gray-400 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isCreatingWorkspace}
+                  className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {isCreatingWorkspace ? "Creating..." : "Create Workspace"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Navigation Bar */}
       <Navbar

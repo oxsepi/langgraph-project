@@ -91,6 +91,12 @@ class WorkspaceItemResponse(BaseModel):
     status: str = "active"
 
 
+class CreateWorkspaceRequest(BaseModel):
+    """Payload to create a new isolated workspace owned by the current user."""
+    name: str = Field(..., min_length=2, max_length=150)
+    description: str | None = Field(default=None, max_length=1000)
+
+
 class UpdateWorkspaceRequest(BaseModel):
     """Payload to update workspace attributes, custom system prompt, and LLM provider."""
     name: str | None = None
