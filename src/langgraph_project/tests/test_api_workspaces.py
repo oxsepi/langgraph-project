@@ -275,5 +275,5 @@ def test_delete_api_source():
     res = delete_api_source(source_id=source_id, session=mock_session)
     assert res["status"] == "deleted"
     assert res["name"] == "API Ninjas"
-    assert mock_session.delete.called
+    assert mock_session.execute.called
     assert mock_session.commit.called

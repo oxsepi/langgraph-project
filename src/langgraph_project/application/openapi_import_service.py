@@ -80,13 +80,39 @@ class ParsedOpenAPISpec:
     warnings: list[str] = field(default_factory=list)
 
 
+# OpenAI-compatible tool names (Groq included) must be at most 64 characters.
+_MAX_OPERATION_KEY_LEN = 64
+
+
 def _sanitize_operation_key(raw_key: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", raw_key.strip()).strip("_").lower()
     if not cleaned:
         cleaned = "api_operation"
     if cleaned[0].isdigit():
         cleaned = f"op_{cleaned}"
-    return cleaned[:100]
+    return cleaned[:_MAX_OPERATION_KEY_LEN]
+
+
+def _sanitize_parameter_name(raw_name: str) -> str:
+    """Turn an OpenAPI parameter name into a tool-schema identifier.
+
+    Providers reject property names that are not identifiers (`editor-type`).
+    Path placeholders are rewritten to the same name so execution still matches.
+    """
+    cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", raw_name.strip()).strip("_")
+    if not cleaned:
+        cleaned = "param"
+    if cleaned[0].isdigit():
+        cleaned = f"p_{cleaned}"
+    return cleaned[:150]
+
+
+def _rewrite_path_placeholders(path: str, rename: dict[str, str]) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        original = match.group(1)
+        return "{" + rename.get(original, original) + "}"
+
+    return re.sub(r"\{([^{}]+)\}", _replace, path)
 
 
 def _resolve_ref(doc: dict[str, Any], obj: Any, seen: set[str] | None = None) -> Any:
@@ -611,7 +637,8 @@ class OpenAPIImportService:
                 op_key = base_op_key
                 suffix = 2
                 while op_key in used_op_keys:
-                    op_key = f"{base_op_key[:95]}_{suffix}"
+                    suffix_txt = f"_{suffix}"
+                    op_key = f"{base_op_key[: _MAX_OPERATION_KEY_LEN - len(suffix_txt)]}{suffix_txt}"
                     suffix += 1
                 used_op_keys.add(op_key)
 
@@ -629,15 +656,31 @@ class OpenAPIImportService:
 
                 merged_params: dict[tuple[str, str], ParsedParameterSpec] = {}
                 swagger_body_schema: dict[str, Any] | None = None
+                path_rename: dict[str, str] = {}
+                used_param_names: set[str] = set()
 
                 for raw_p in [*path_level_params, *op_params]:
                     p_obj = _resolve_ref(doc, raw_p)
                     if not isinstance(p_obj, dict):
                         continue
-                    p_name = str(p_obj.get("name") or "").strip()[:150]
+                    raw_name = str(p_obj.get("name") or "").strip()
                     p_loc = str(p_obj.get("in") or "query").strip().lower()
-                    if not p_name:
+                    if not raw_name:
                         continue
+                    p_name = _sanitize_parameter_name(raw_name)
+                    if p_name == "body":
+                        p_name = "body_param"
+                    if p_name in used_param_names:
+                        suffix = 2
+                        candidate = p_name
+                        while candidate in used_param_names:
+                            suffix_txt = f"_{suffix}"
+                            candidate = f"{p_name[:150 - len(suffix_txt)]}{suffix_txt}"
+                            suffix += 1
+                        p_name = candidate
+                    used_param_names.add(p_name)
+                    if p_loc == "path":
+                        path_rename[raw_name] = p_name
 
                     if p_loc == "body":
                         raw_schema = p_obj.get("schema")
@@ -708,7 +751,7 @@ class OpenAPIImportService:
                         operation_key=op_key,
                         name=summary,
                         http_method=method_lower.upper(),
-                        path=path_str,
+                        path=_rewrite_path_placeholders(path_str, path_rename),
                         description=op_desc,
                         parameters=list(merged_params.values()),
                         request_body_schema=request_body_schema,

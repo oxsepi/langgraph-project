@@ -8,7 +8,7 @@ from typing import Annotated, Any
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from langgraph_project.api.routes.agent import get_db_session, get_execution_service, get_safety_rules
@@ -880,6 +880,36 @@ def create_source_endpoint(
     )
 
 
+def _purge_endpoints(session: Session, endpoint_ids: Sequence[uuid.UUID]) -> None:
+    """Delete endpoints and every RESTRICT child row in foreign-key order.
+
+    ORM ``session.delete`` cannot order these rows because the models do not
+    declare relationships, so a flush deletes parents before versions and
+    PostgreSQL rejects the statement.
+    """
+    from langgraph_project.database.models.api_execution import APIExecution
+    from langgraph_project.database.models.api_field_mapping import APIFieldMapping
+    from langgraph_project.database.models.measurement import Measurement
+    from langgraph_project.database.models.raw_payload import RawPayload
+
+    if not endpoint_ids:
+        return
+
+    version_ids = select(APIEndpointVersion.id).where(
+        APIEndpointVersion.endpoint_id.in_(endpoint_ids)
+    )
+    execution_ids = select(APIExecution.id).where(
+        APIExecution.endpoint_version_id.in_(version_ids)
+    )
+    session.execute(delete(Measurement).where(Measurement.api_execution_id.in_(execution_ids)))
+    session.execute(delete(RawPayload).where(RawPayload.api_execution_id.in_(execution_ids)))
+    session.execute(delete(APIExecution).where(APIExecution.id.in_(execution_ids)))
+    session.execute(delete(APIFieldMapping).where(APIFieldMapping.endpoint_version_id.in_(version_ids)))
+    session.execute(delete(APIParameter).where(APIParameter.endpoint_version_id.in_(version_ids)))
+    session.execute(delete(APIEndpointVersion).where(APIEndpointVersion.endpoint_id.in_(endpoint_ids)))
+    session.execute(delete(APIEndpoint).where(APIEndpoint.id.in_(endpoint_ids)))
+
+
 @router.delete(
     "/sources/{source_id}",
     status_code=status.HTTP_200_OK,
@@ -889,11 +919,6 @@ def delete_api_source(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Delete an API source, its endpoints, auth configs, and executions."""
-    from langgraph_project.database.models.api_execution import APIExecution
-    from langgraph_project.database.models.raw_payload import RawPayload
-    from langgraph_project.database.models.measurement import Measurement
-    from langgraph_project.database.models.api_field_mapping import APIFieldMapping
-
     source = session.scalars(select(APISource).where(APISource.id == source_id)).first()
     if not source:
         raise HTTPException(
@@ -904,26 +929,13 @@ def delete_api_source(
     workspace_id = source.workspace_id
     source_name = source.name
 
-    # 1. Find all endpoints for this source
-    endpoints = session.scalars(select(APIEndpoint).where(APIEndpoint.api_source_id == source_id)).all()
-    for ep in endpoints:
-        versions = session.scalars(select(APIEndpointVersion).where(APIEndpointVersion.endpoint_id == ep.id)).all()
-        for v in versions:
-            executions = session.scalars(select(APIExecution).where(APIExecution.endpoint_version_id == v.id)).all()
-            for ex in executions:
-                session.query(Measurement).filter(Measurement.api_execution_id == ex.id).delete()
-                session.query(RawPayload).filter(RawPayload.api_execution_id == ex.id).delete()
-                session.delete(ex)
-            session.query(APIFieldMapping).filter(APIFieldMapping.endpoint_version_id == v.id).delete()
-            session.query(APIParameter).filter(APIParameter.endpoint_version_id == v.id).delete()
-            session.delete(v)
-        session.delete(ep)
-
-    # 2. Delete Auth config
-    session.query(APIAuthConfig).filter(APIAuthConfig.api_source_id == source_id).delete()
-
-    # 3. Delete Source
-    session.delete(source)
+    endpoint_ids = list(
+        session.scalars(select(APIEndpoint.id).where(APIEndpoint.api_source_id == source_id)).all()
+    )
+    _purge_endpoints(session, endpoint_ids)
+    session.execute(delete(APIAuthConfig).where(APIAuthConfig.api_source_id == source_id))
+    session.execute(delete(APISource).where(APISource.id == source_id))
+    session.expunge_all()
 
     # 4. Record Audit Event
     audit = AuditEvent(
@@ -950,11 +962,6 @@ def delete_endpoint(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Delete a specific API endpoint and its versions/parameters."""
-    from langgraph_project.database.models.api_execution import APIExecution
-    from langgraph_project.database.models.raw_payload import RawPayload
-    from langgraph_project.database.models.measurement import Measurement
-    from langgraph_project.database.models.api_field_mapping import APIFieldMapping
-
     endpoint = session.scalars(select(APIEndpoint).where(APIEndpoint.id == endpoint_id)).first()
     if not endpoint:
         raise HTTPException(
@@ -966,18 +973,8 @@ def delete_endpoint(
     source = session.scalars(select(APISource).where(APISource.id == endpoint.api_source_id)).first()
     workspace_id = source.workspace_id if source else None
 
-    versions = session.scalars(select(APIEndpointVersion).where(APIEndpointVersion.endpoint_id == endpoint.id)).all()
-    for v in versions:
-        executions = session.scalars(select(APIExecution).where(APIExecution.endpoint_version_id == v.id)).all()
-        for ex in executions:
-            session.query(Measurement).filter(Measurement.api_execution_id == ex.id).delete()
-            session.query(RawPayload).filter(RawPayload.api_execution_id == ex.id).delete()
-            session.delete(ex)
-        session.query(APIFieldMapping).filter(APIFieldMapping.endpoint_version_id == v.id).delete()
-        session.query(APIParameter).filter(APIParameter.endpoint_version_id == v.id).delete()
-        session.delete(v)
-
-    session.delete(endpoint)
+    _purge_endpoints(session, [endpoint.id])
+    session.expunge_all()
 
     audit = AuditEvent(
         id=uuid.uuid4(),

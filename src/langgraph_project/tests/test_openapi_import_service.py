@@ -427,3 +427,30 @@ def test_fetch_spec_from_url_and_routes_registered():
 
     with pytest.raises(OpenAPIImportError, match="http:// or https://"):
         OpenAPIImportService.fetch_spec_from_url("file:///etc/passwd")
+
+
+def test_parse_rewrites_hyphenated_params_and_caps_operation_keys():
+    operation_id = "get_metrics_" + ("segment_" * 20)
+    spec = {
+        "openapi": "3.0.0",
+        "info": {"title": "Metrics", "version": "1"},
+        "servers": [{"url": "https://example.test"}],
+        "paths": {
+            "/metrics/{editor-type}/{page-type}": {
+                "get": {
+                    "operationId": operation_id,
+                    "parameters": [
+                        {"name": "editor-type", "in": "path", "required": True, "schema": {"type": "string"}},
+                        {"name": "page-type", "in": "path", "required": True, "schema": {"type": "string"}},
+                    ],
+                    "responses": {"200": {"description": "OK"}},
+                }
+            }
+        },
+    }
+    parsed = OpenAPIImportService.parse_spec_bytes(json.dumps(spec).encode("utf-8"), filename="metrics.json")
+    endpoint = parsed.endpoints[0]
+    assert len(endpoint.operation_key) <= 64
+    assert endpoint.path == "/metrics/{editor_type}/{page_type}"
+    names = {p.name for p in endpoint.parameters}
+    assert names == {"editor_type", "page_type"}

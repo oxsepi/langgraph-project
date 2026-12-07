@@ -67,11 +67,14 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
   const handleDelete = async () => {
     if (!onDeleteClick) return;
     setIsDeleting(true);
+    setActionError(null);
     try {
       await onDeleteClick(source);
+      setIsConfirmingDelete(false);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Failed to delete API source");
     } finally {
       setIsDeleting(false);
-      setIsConfirmingDelete(false);
     }
   };
 
@@ -201,6 +204,22 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
         </div>
       )}
 
+      {actionError && (
+        <div className="p-2 rounded-lg bg-red-500/10 border border-red-500/30 flex items-center justify-between text-xs font-mono text-red-400">
+          <div className="flex items-center space-x-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-[10px] text-gray-400 hover:text-white"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Description */}
       {source.description && (
         <p className="text-xs text-gray-300 leading-relaxed font-sans border-l-2 border-brand-500/30 pl-2.5">
@@ -262,21 +281,6 @@ export const APISourceCard: React.FC<APISourceCardProps> = ({
         {/* Collapsible Content */}
         {isExpanded && (
           <div>
-            {actionError && (
-              <div className="mb-2.5 p-2 rounded-lg bg-red-500/10 border border-red-500/30 flex items-center justify-between text-xs font-mono text-red-400">
-                <div className="flex items-center space-x-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>{actionError}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActionError(null)}
-                  className="text-[10px] text-gray-400 hover:text-white"
-                >
-                  Dismiss
-                </button>
-              </div>
-            )}
 
             {filteredEndpoints.length > 0 ? (
               <div className="flex flex-col space-y-2 mt-2 max-h-[380px] overflow-y-auto pr-1 scrollbar-thin">
