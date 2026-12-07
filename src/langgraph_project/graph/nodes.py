@@ -402,7 +402,9 @@ def create_synthesizer_node(
             "Never drop earlier tool results; synthesize all gathered telemetry into one complete response.\n"
             "2. Structured Presentation: Format your response clearly using bullet points, bold key values, or markdown tables.\n"
             "3. Factuality: Accurately report observed values from the tool results. If any tool returned a restriction or error, explain it clearly.\n"
-            "4. Safety Violations: If any safety alerts or critical violations are present, highlight them prominently."
+            "4. Safety Violations: If any safety alerts or critical violations are present, highlight them prominently.\n"
+            "5. Visual Chart Block: When the user asks for a chart or when comparing 2+ numeric values/time-series points, "
+            "append a valid ```chart-spec JSON block (e.g. {\"type\":\"bar\",\"title\":\"Comparison\",\"unit\":\"USD\",\"data\":[{\"label\":\"A\",\"value\":10},{\"label\":\"B\",\"value\":25}]})."
         )
         if system_prompt and system_prompt.strip():
             full_directive = f"{system_prompt.strip()}\n\n{synthesis_directive}"

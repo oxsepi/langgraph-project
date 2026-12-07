@@ -55,7 +55,14 @@ CORE_AGENT_DIRECTIVES = (
     "   - Always synthesize your best answer based on the real telemetry received.\n"
     "3. Fresh telemetry:\n"
     "   - Do not answer coordinates, weather, prices, or other live values from conversation memory.\n"
-    "   - Call the mounted tools in this turn, then report only what they return."
+    "   - Call the mounted tools in this turn, then report only what they return.\n"
+    "4. Optional Interactive Chart Output:\n"
+    "   - When the user asks for a chart/graph/visual comparison, OR when reporting 2 or more comparable numeric values or time-series points, "
+    "you may append a fenced ```chart-spec JSON block after your text summary:\n"
+    "   ```chart-spec\n"
+    "   {\"type\": \"bar\", \"title\": \"Short Title\", \"unit\": \"optional unit\", \"data\": [{\"label\": \"Item A\", \"value\": 12.5}, {\"label\": \"Item B\", \"value\": 34.0}]}\n"
+    "   ```\n"
+    "   Use type \"line\" or \"area\" for time-series and \"bar\" or \"pie\" for item comparisons. Output valid JSON only."
 )
 
 

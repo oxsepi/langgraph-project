@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Check, Copy, Sparkles } from "lucide-react";
+import { ChartBlock, parseResponseSegments } from "./ChartBlock";
 
 interface FinalResponseCardProps {
   response: string;
@@ -13,6 +14,7 @@ export const FinalResponseCard: React.FC<FinalResponseCardProps> = ({
   hasAlerts,
 }) => {
   const [copied, setCopied] = useState(false);
+  const segments = useMemo(() => parseResponseSegments(response), [response]);
 
   if (!response && !isStreaming) {
     return null;
@@ -68,8 +70,19 @@ export const FinalResponseCard: React.FC<FinalResponseCardProps> = ({
       {/* Response Body */}
       <div className="tactile-concave rounded-lg p-4 border border-surface-border">
         {response ? (
-          <div className="text-xs font-mono text-gray-200 leading-relaxed whitespace-pre-wrap selection:bg-brand-500 selection:text-white">
-            {response}
+          <div className="flex flex-col space-y-2">
+            {segments.map((seg, idx) =>
+              seg.kind === "chart" ? (
+                <ChartBlock key={`chart-${idx}`} spec={seg.spec} />
+              ) : (
+                <div
+                  key={`text-${idx}`}
+                  className="text-xs font-mono text-gray-200 leading-relaxed whitespace-pre-wrap selection:bg-brand-500 selection:text-white"
+                >
+                  {seg.text}
+                </div>
+              )
+            )}
           </div>
         ) : (
           <div className="text-xs font-mono text-gray-500 italic animate-pulse">
