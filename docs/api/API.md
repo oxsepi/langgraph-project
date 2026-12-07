@@ -197,7 +197,13 @@ Additional route groups extend workspace management without hardcoding domain lo
   - `GET /api/monitor/status` returns scheduler state, monitored rule statuses, and active background alerts.
   - `POST /api/monitor/alerts/clear` clears active background alerts from memory.
   - `PATCH /api/monitor/rules/{metric_key}/{rule_id}` updates monitoring schedule (`enabled`, `interval_seconds`, `parameters`) on a rule.
-  - `POST /api/monitor/rules/{metric_key}/{rule_id}/check` triggers an immediate one-off background check for a rule.
+  - `POST /api/monitor/rules/{metric_key}/{rule_id}/check-now` triggers an immediate one-off background check for a rule.
+- **WebSocket Real-Time Agent Streaming (`api/routes/agent.py`):**
+  - `WS /api/agent/ws/stream` accepts the initial `AgentQueryRequest` JSON frame and streams LangGraph lifecycle events (`start`, `context_loaded`, `node_started`, `plan_created`, `tool_call`, `tool_executing`, `tool_result`, `guard_checked`, `ai_message`, `completed`, `done`) frame-by-frame without HTTP proxy buffering.
+- **Workspace Filtering, Auth Modes, and Retry Policy:**
+  - `GET /api/rules`, `GET /api/audit-events`, and `GET /api/agent-runs` accept optional `?workspace_id=<uuid>` filtering.
+  - `POST /api/workspaces/{workspace_id}/sources` supports `none`, `api_key` (header or query placement), `bearer`, `basic`, and `oauth2` (Client Credentials with automatic token caching/refresh).
+  - `PUT /api/endpoints/{endpoint_id}` accepts `retry_config` (`max_retries`, `backoff_seconds`, `backoff_factor`).
 
 Hardcoded `pressure_psi` fallback rules have been removed; only rules defined in the database are loaded by the guard pipeline and monitor.
 

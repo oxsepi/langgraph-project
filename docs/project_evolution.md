@@ -146,15 +146,18 @@ Since the initial backend/frontend split, several core infrastructure capabiliti
 - **Unified Data Guard Pipeline:** `DataGuardPipeline` now chains `FieldMappingService` (with `UnitConverter` integration) and `RuleEvaluator` (with numeric-string coercion) so tool outputs are evaluated deterministically during agent runs and background checks.
 - **Scheduled Background Threshold Monitoring:** `RuleMonitorService` runs inside FastAPI's `lifespan` loop to periodically poll monitored endpoints on user-configured intervals, evaluate their rules without LLM involvement, raise live advisory/critical alerts, and log violations to the audit trail.
 - **OpenAPI 3.x, Swagger 2.0, and Postman Collection v2.1 Import:** `OpenAPIImportService` parses JSON/YAML specifications from either file upload or remote URL (with `$ref` resolution, `allOf`/`oneOf`/`anyOf` schema merging, and Postman v2.1 normalization), previews endpoints, and registers sources, auth configs, endpoints, and parameters in one flow.
-- **Live Execution Trace UI:** Replaced the heavy React Flow graph (`@xyflow/react`) with a compact row-by-row `LiveExecutionStepper` that streams step states, tool payloads, and guard results in real time.
+- **Live Execution Trace UI & WebSocket Streaming:** Replaced the heavy React Flow graph (`@xyflow/react`) with a compact scrollable `LiveExecutionStepper` and switched real-time agent streaming to WebSocket (`/api/agent/ws/stream`) to eliminate HTTP proxy/antivirus buffering.
+- **Plan-and-Solve Task Decomposition:** Added `planner`, `advance_plan`, and `synthesizer` nodes to `StateGraph`, decomposing multi-part prompts into sequential sub-tasks with lean per-task context so even small local LLMs reliably complete every sub-task before final synthesis.
+- **Enterprise Auth, Retry Policy & Interactive Charts:** Added `API Key` query placement, `Basic Auth`, `OAuth2 Client Credentials` (`OAuth2TokenManager` with thread-safe caching/auto-refresh), `retry_config` exponential backoff (with UI controls), Alembic migration for `agent_runs.session_id`, workspace-scoped filtering on rules/audit/runs, and lazy-loaded interactive `Recharts` visualizations (`ChartBlock`).
 
 ## 12. Remaining Goals
 
 Important remaining goals include:
 
-- Exploring and implementing Plan-and-Solve and task decomposition.
-- Expanding integration tests and access boundaries (authentication, workspace-level authorization, and tenant isolation).
-- Adding full support for `basic` and `oauth2` authentication flows, retry policies, and pagination in the execution service.
+- Adding user authentication (JWT/RBAC), SSRF protection, and encrypted secret storage for multi-tenant production deployment.
+- Persisting extracted metric time-series into `measurements` for historical trend charts.
+- Adding Human-in-the-Loop approval (`interrupt`) for mutating API endpoints (`POST`/`PUT`/`DELETE`) and `pagination_config` support.
+- Adding automated frontend tests (`Vitest`/`Playwright`) and CI/CD workflows.
 
 ## 13. Long-Term Vision
 
