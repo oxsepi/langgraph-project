@@ -16,6 +16,8 @@ import {
   TestEndpointRuleResponse,
   EndpointParameterItem,
   EndpointDiscoverPathsResponse,
+  LLMConfigPayload,
+  LLMTestResponse,
 } from "../types/workspace";
 import {
   SafetyRule,
@@ -391,6 +393,18 @@ export async function fetchWorkspaceMeasurements(
     : `${BASE_URL}/workspaces/${workspaceId}/measurements`;
   const res = await fetch(url);
   return handleResponse<MeasurementPoint[]>(res);
+}
+
+export async function testWorkspaceLLM(
+  workspaceId: string,
+  payload: LLMConfigPayload
+): Promise<LLMTestResponse> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/llm/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<LLMTestResponse>(res);
 }
 
 

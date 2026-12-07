@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     CheckConstraint,
@@ -9,7 +10,9 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from langgraph_project.database.base import Base
@@ -49,6 +52,13 @@ class Workspace(Base):
     system_prompt: Mapped[str | None] = mapped_column(
         Text,
         nullable=True,
+    )
+
+    llm_config: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
     )
 
     status: Mapped[str] = mapped_column(

@@ -38,8 +38,16 @@ from langgraph_project.api.schemas import (
     EndpointItemResponse,
     RuleInput,
     RuleItemResponse,
+    LLMConfigInput,
+    LLMConfigResponse,
+    LLMTestResponse,
     WorkspaceItemResponse,
     UpdateWorkspaceRequest,
+)
+from langgraph_project.graph.llm import (
+    build_chat_model,
+    has_configured_secret,
+    normalize_llm_config,
 )
 from langgraph_project.application.api_execution_service import APIExecutionService
 from langgraph_project.application.endpoint_rule_service import (
@@ -69,6 +77,41 @@ from langgraph_project.processing.rule_engine import RuleDefinition
 router = APIRouter(tags=["Workspaces & Rules"])
 
 
+def _write_secret_to_env(secret_ref: str, secret_value: str) -> None:
+    clean_val = secret_value.strip()
+    if not clean_val or not secret_ref:
+        return
+    os.environ[secret_ref] = clean_val
+    try:
+        env_file = Path(".env")
+        lines = env_file.read_text(encoding="utf-8").splitlines() if env_file.exists() else []
+        found = False
+        new_lines = []
+        for line in lines:
+            if line.startswith(f"{secret_ref}="):
+                new_lines.append(f"{secret_ref}={clean_val}")
+                found = True
+            else:
+                new_lines.append(line)
+        if not found:
+            new_lines.append(f"{secret_ref}={clean_val}")
+        env_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _serialize_workspace_llm_config(raw: Any) -> LLMConfigResponse:
+    norm = normalize_llm_config(raw if isinstance(raw, dict) else None)
+    return LLMConfigResponse(
+        provider=norm["provider"],
+        model_name=norm["model_name"],
+        base_url=norm["base_url"],
+        temperature=norm["temperature"],
+        api_key_secret_ref=norm["api_key_secret_ref"],
+        has_api_key=has_configured_secret(norm["api_key_secret_ref"]),
+    )
+
+
 @router.get("/workspaces", response_model=list[WorkspaceItemResponse])
 def list_workspaces(
     session: Session = Depends(get_db_session),
@@ -87,6 +130,7 @@ def list_workspaces(
             slug=w.slug,
             description=w.description,
             system_prompt=w.system_prompt,
+            llm_config=_serialize_workspace_llm_config(getattr(w, "llm_config", None)),
             status=w.status,
         )
         for w in workspaces
@@ -99,7 +143,7 @@ def update_workspace(
     payload: UpdateWorkspaceRequest,
     session: Session = Depends(get_db_session),
 ) -> WorkspaceItemResponse:
-    """Update workspace properties including name, description, and custom agent system prompt."""
+    """Update workspace properties including name, description, custom system prompt, and LLM provider."""
     workspace = session.scalars(
         select(Workspace).where(Workspace.id == workspace_id)
     ).first()
@@ -116,6 +160,21 @@ def update_workspace(
     if payload.system_prompt is not None:
         clean_prompt = payload.system_prompt.strip()
         workspace.system_prompt = clean_prompt if clean_prompt else None
+    if payload.llm_config is not None:
+        norm = normalize_llm_config(
+            {
+                "provider": payload.llm_config.provider,
+                "model_name": payload.llm_config.model_name,
+                "base_url": payload.llm_config.base_url,
+                "temperature": payload.llm_config.temperature,
+                "api_key_secret_ref": payload.llm_config.api_key_secret_ref,
+            }
+        )
+        if payload.llm_config.api_key_value and payload.llm_config.api_key_value.strip():
+            secret_ref = norm["api_key_secret_ref"] or f"{norm['provider'].upper()}_API_KEY"
+            norm["api_key_secret_ref"] = secret_ref
+            _write_secret_to_env(secret_ref, payload.llm_config.api_key_value)
+        workspace.llm_config = norm
 
     audit = AuditEvent(
         id=uuid.uuid4(),
@@ -128,6 +187,8 @@ def update_workspace(
             "workspace_id": str(workspace.id),
             "name": workspace.name,
             "has_system_prompt": bool(workspace.system_prompt),
+            "llm_provider": (workspace.llm_config or {}).get("provider", "lm_studio"),
+            "llm_model": (workspace.llm_config or {}).get("model_name"),
         },
     )
     session.add(audit)
@@ -139,8 +200,62 @@ def update_workspace(
         slug=workspace.slug,
         description=workspace.description,
         system_prompt=workspace.system_prompt,
+        llm_config=_serialize_workspace_llm_config(getattr(workspace, "llm_config", None)),
         status=workspace.status,
     )
+
+
+@router.post("/workspaces/{workspace_id}/llm/test", response_model=LLMTestResponse)
+def test_workspace_llm(
+    workspace_id: uuid.UUID,
+    payload: LLMConfigInput,
+    session: Session = Depends(get_db_session),
+) -> LLMTestResponse:
+    """Test connectivity and credentials for a candidate LLM configuration before saving."""
+    import time
+    from langchain_core.messages import HumanMessage
+
+    workspace = session.scalars(select(Workspace).where(Workspace.id == workspace_id)).first()
+    if not workspace:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{workspace_id}' not found.",
+        )
+
+    norm = normalize_llm_config(
+        {
+            "provider": payload.provider,
+            "model_name": payload.model_name,
+            "base_url": payload.base_url,
+            "temperature": payload.temperature,
+            "api_key_secret_ref": payload.api_key_secret_ref,
+        }
+    )
+    started = time.perf_counter()
+    try:
+        model = build_chat_model(
+            norm,
+            api_key_override=payload.api_key_value,
+        )
+        reply = model.invoke([HumanMessage(content="Reply with OK.")])
+        latency = round((time.perf_counter() - started) * 1000.0, 1)
+        preview = str(getattr(reply, "content", "") or "").strip()[:120]
+        return LLMTestResponse(
+            ok=True,
+            provider=norm["provider"],
+            model_name=norm["model_name"],
+            latency_ms=latency,
+            reply_preview=preview or "OK",
+        )
+    except Exception as exc:
+        latency = round((time.perf_counter() - started) * 1000.0, 1)
+        return LLMTestResponse(
+            ok=False,
+            provider=norm["provider"],
+            model_name=norm["model_name"],
+            latency_ms=latency,
+            error=str(exc)[:300],
+        )
 
 
 @router.get(

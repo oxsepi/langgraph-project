@@ -50,6 +50,36 @@ class AgentQueryResponse(BaseModel):
     has_critical_violation: bool = False
 
 
+class LLMConfigInput(BaseModel):
+    """Dynamic LLM provider configuration for a workspace (secrets stored in .env only)."""
+    provider: Literal["lm_studio", "ollama", "gemini", "groq", "openrouter", "openai", "custom"] = "lm_studio"
+    model_name: str | None = None
+    base_url: str | None = None
+    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    api_key_secret_ref: str | None = None
+    api_key_value: str | None = None
+
+
+class LLMConfigResponse(BaseModel):
+    """Sanitized LLM provider configuration returned to the UI (never returns raw secrets)."""
+    provider: str = "lm_studio"
+    model_name: str
+    base_url: str
+    temperature: float = 0.0
+    api_key_secret_ref: str | None = None
+    has_api_key: bool = False
+
+
+class LLMTestResponse(BaseModel):
+    """Live connectivity test result for a candidate or saved LLM configuration."""
+    ok: bool
+    provider: str
+    model_name: str
+    latency_ms: float | None = None
+    reply_preview: str | None = None
+    error: str | None = None
+
+
 class WorkspaceItemResponse(BaseModel):
     """Workspace summary for front-end selector."""
     id: uuid.UUID
@@ -57,14 +87,16 @@ class WorkspaceItemResponse(BaseModel):
     slug: str
     description: str | None = None
     system_prompt: str | None = None
+    llm_config: LLMConfigResponse | None = None
     status: str = "active"
 
 
 class UpdateWorkspaceRequest(BaseModel):
-    """Payload to update workspace attributes and custom system prompt."""
+    """Payload to update workspace attributes, custom system prompt, and LLM provider."""
     name: str | None = None
     description: str | None = None
     system_prompt: str | None = None
+    llm_config: LLMConfigInput | None = None
 
 
 class EndpointItemResponse(BaseModel):
