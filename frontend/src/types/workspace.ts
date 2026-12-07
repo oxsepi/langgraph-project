@@ -1,9 +1,46 @@
+export type LLMProviderType =
+  | "lm_studio"
+  | "ollama"
+  | "gemini"
+  | "groq"
+  | "openrouter"
+  | "openai"
+  | "custom";
+
+export interface LLMConfigItem {
+  provider: LLMProviderType | string;
+  model_name: string;
+  base_url: string;
+  temperature: number;
+  api_key_secret_ref?: string | null;
+  has_api_key: boolean;
+}
+
+export interface LLMConfigPayload {
+  provider: LLMProviderType;
+  model_name?: string;
+  base_url?: string;
+  temperature?: number;
+  api_key_secret_ref?: string;
+  api_key_value?: string;
+}
+
+export interface LLMTestResponse {
+  ok: boolean;
+  provider: string;
+  model_name: string;
+  latency_ms?: number | null;
+  reply_preview?: string | null;
+  error?: string | null;
+}
+
 export interface WorkspaceItem {
   id: string;
   name: string;
   slug: string;
   description: string | null;
   system_prompt?: string | null;
+  llm_config?: LLMConfigItem | null;
   status: "active" | "suspended" | "archived" | string;
 }
 
@@ -11,6 +48,7 @@ export interface UpdateWorkspacePayload {
   name?: string;
   description?: string;
   system_prompt?: string | null;
+  llm_config?: LLMConfigPayload;
 }
 
 export interface RetryConfig {

@@ -21,6 +21,7 @@ import {
   APISourceItem,
   CreateAPISourcePayload,
   ImportOpenAPISourceOptions,
+  LLMConfigPayload,
 } from "./types/workspace";
 import { SafetyAlert } from "./types/rules";
 import { AgentStreamEvent, PlanItem } from "./types/agent";
@@ -43,9 +44,14 @@ import {
   deleteEndpoint,
   updateEndpoint,
   updateWorkspace,
+  testWorkspaceLLM,
 } from "./api/client";
 import { streamAgentQuery } from "./api/stream";
-import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key, Upload, Trash2, Clock, Play, Pause, X } from "lucide-react";
+import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key, Upload, Trash2, Clock, Play, Pause, X, Cpu } from "lucide-react";
+
+const LLMSettingsModal = React.lazy(() =>
+  import("./components/operation/LLMSettingsModal").then((m) => ({ default: m.LLMSettingsModal }))
+);
 
 const AddEndpointModal = React.lazy(() =>
   import("./components/registry/AddEndpointModal").then((m) => ({ default: m.AddEndpointModal }))
@@ -95,6 +101,14 @@ export default function App(): JSX.Element {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingEndpoint, setEditingEndpoint] = useState<EndpointItem | null>(null);
   const [rulesEndpoint, setRulesEndpoint] = useState<EndpointItem | null>(null);
+  const [isLLMModalOpen, setIsLLMModalOpen] = useState(false);
+
+  const handleSaveLLMConfig = async (llmConfig: LLMConfigPayload) => {
+    if (!selectedWorkspaceId) return;
+    const updated = await updateWorkspace(selectedWorkspaceId, { llm_config: llmConfig });
+    setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+    loadAuditData();
+  };
 
   // Operational State for Mission Deck
   const [prompt, setPrompt] = useState(
@@ -822,7 +836,19 @@ export default function App(): JSX.Element {
                     </div>
                   </div>
 
-                  <div className="flex items-center space-x-3 text-xs font-mono">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                    <button
+                      type="button"
+                      onClick={() => setIsLLMModalOpen(true)}
+                      className="px-3 py-1 rounded-md tactile-btn text-brand-300 hover:text-white border border-brand-500/30 flex items-center space-x-1.5 cursor-pointer"
+                      title="Switch LLM Provider & Model"
+                    >
+                      <Cpu className="w-3.5 h-3.5 text-brand-400" />
+                      <span>
+                        {activeWorkspace?.llm_config?.provider || "lm_studio"} ·{" "}
+                        {activeWorkspace?.llm_config?.model_name || "local-model"}
+                      </span>
+                    </button>
                     <span className="px-3 py-1 rounded-md tactile-concave-sm text-gray-400 border border-surface-border">
                       Slug: {activeWorkspace?.slug || "N/A"}
                     </span>
@@ -832,6 +858,24 @@ export default function App(): JSX.Element {
                     </span>
                   </div>
                 </div>
+
+                <Suspense fallback={null}>
+                  {isLLMModalOpen && (
+                    <LLMSettingsModal
+                      isOpen={isLLMModalOpen}
+                      onClose={() => setIsLLMModalOpen(false)}
+                      workspaceName={activeWorkspace?.name || "Workspace"}
+                      currentConfig={activeWorkspace?.llm_config}
+                      onSave={handleSaveLLMConfig}
+                      onTest={(cfg) => {
+                        if (!selectedWorkspaceId) {
+                          return Promise.reject(new Error("No workspace selected."));
+                        }
+                        return testWorkspaceLLM(selectedWorkspaceId, cfg);
+                      }}
+                    />
+                  )}
+                </Suspense>
 
                 {/* 2. Agent Persona & System Directives */}
                 <AgentPersonaCard

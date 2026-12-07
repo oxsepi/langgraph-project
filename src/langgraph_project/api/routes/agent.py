@@ -27,7 +27,7 @@ from langgraph_project.database.connection import session_scope
 from langgraph_project.database.models.agent_run import AgentRun, AgentRunStep
 from langgraph_project.database.models.audit_event import AuditEvent
 from langgraph_project.graph.builder import build_agent_graph
-from langgraph_project.graph.llm import get_local_chat_model
+from langgraph_project.graph.llm import build_chat_model, get_local_chat_model
 from langgraph_project.database.models.metric_definition import MetricDefinition
 from langgraph_project.database.models.workspace import Workspace
 from langgraph_project.database.repositories.field_mapping_repository import FieldMappingRepository
@@ -267,6 +267,11 @@ def execute_agent_query(
         ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
         base_prompt = (ws.system_prompt.strip() if (ws and ws.system_prompt and ws.system_prompt.strip()) else DEFAULT_SYSTEM_PROMPT)
         effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+        active_chat_model = (
+            build_chat_model(ws.llm_config)
+            if (ws and isinstance(getattr(ws, "llm_config", None), dict) and ws.llm_config)
+            else chat_model
+        )
 
         recent_messages, older_summary = ConversationMemoryService.get_session_history(
             session=session,
@@ -286,7 +291,7 @@ def execute_agent_query(
             mappings_by_operation = {}
 
         graph = build_agent_graph(
-            model=chat_model,
+            model=active_chat_model,
             tools=tools,
             system_prompt=effective_system_prompt,
             rules_by_metric=safety_rules,
@@ -692,6 +697,11 @@ def stream_agent_query(
     ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
     base_prompt = (ws.system_prompt.strip() if (ws and ws.system_prompt and ws.system_prompt.strip()) else DEFAULT_SYSTEM_PROMPT)
     effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+    active_chat_model = (
+        build_chat_model(ws.llm_config)
+        if (ws and isinstance(getattr(ws, "llm_config", None), dict) and ws.llm_config)
+        else chat_model
+    )
 
     recent_messages, older_summary = ConversationMemoryService.get_session_history(
         session=session,
@@ -711,7 +721,7 @@ def stream_agent_query(
         mappings_by_operation = {}
 
     graph = build_agent_graph(
-        model=chat_model,
+        model=active_chat_model,
         tools=tools,
         system_prompt=effective_system_prompt,
         rules_by_metric=safety_rules,
@@ -842,6 +852,11 @@ async def websocket_stream_agent_query(websocket: WebSocket) -> None:
                 else DEFAULT_SYSTEM_PROMPT
             )
             effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+            active_chat_model = (
+                build_chat_model(ws.llm_config)
+                if (ws and isinstance(getattr(ws, "llm_config", None), dict) and ws.llm_config)
+                else chat_model
+            )
 
             recent_messages, older_summary = ConversationMemoryService.get_session_history(
                 session=session,
@@ -870,7 +885,7 @@ async def websocket_stream_agent_query(websocket: WebSocket) -> None:
         return
 
     graph = build_agent_graph(
-        model=chat_model,
+        model=active_chat_model,
         tools=tools,
         system_prompt=effective_system_prompt,
         rules_by_metric=safety_rules,
