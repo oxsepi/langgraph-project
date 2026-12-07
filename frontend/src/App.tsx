@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import React, { Suspense, useState, useCallback, useRef } from "react";
 import { flushSync } from "react-dom";
 import { Header } from "./components/layout/Header";
 import { Navbar, TabType } from "./components/layout/Navbar";
@@ -10,16 +10,10 @@ import {
 } from "./components/operation/LiveExecutionStepper";
 import { FinalResponseCard } from "./components/operation/FinalResponseCard";
 import { AgentPersonaCard } from "./components/operation/AgentPersonaCard";
-import { AddEndpointModal } from "./components/registry/AddEndpointModal";
-import { EditEndpointModal } from "./components/registry/EditEndpointModal";
 import { APISourceCard } from "./components/registry/APISourceCard";
-import { RegisterSourceModal } from "./components/registry/RegisterSourceModal";
-import { ImportOpenAPIModal } from "./components/registry/ImportOpenAPIModal";
-import { EndpointRulesModal } from "./components/registry/EndpointRulesModal";
 import { AuditTable } from "./components/audit/AuditTable";
+import { useWorkspaceData } from "./hooks/useWorkspaceData";
 import {
-  HealthStatus,
-  WorkspaceItem,
   EndpointItem,
   CreateEndpointPayload,
   UpdateEndpointPayload,
@@ -27,13 +21,10 @@ import {
   CreateAPISourcePayload,
   ImportOpenAPISourceOptions,
 } from "./types/workspace";
-import { SafetyRule, SafetyAlert, AuditEventItem, AgentRunItem, MonitorStatusResponse } from "./types/rules";
+import { SafetyAlert } from "./types/rules";
 import { AgentStreamEvent, PlanItem } from "./types/agent";
 import {
-  fetchHealth,
-  fetchWorkspaces,
   fetchWorkspaceEndpoints,
-  fetchWorkspaceSources,
   fetchSafetyRules,
   deleteSafetyRule,
   fetchMonitorStatus,
@@ -51,26 +42,51 @@ import {
   deleteEndpoint,
   updateEndpoint,
   updateWorkspace,
-  fetchAuditEvents,
-  fetchAgentRuns,
 } from "./api/client";
 import { streamAgentQuery } from "./api/stream";
 import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key, Upload, Trash2, Clock, Play, Pause, X } from "lucide-react";
 
+const AddEndpointModal = React.lazy(() =>
+  import("./components/registry/AddEndpointModal").then((m) => ({ default: m.AddEndpointModal }))
+);
+const EditEndpointModal = React.lazy(() =>
+  import("./components/registry/EditEndpointModal").then((m) => ({ default: m.EditEndpointModal }))
+);
+const RegisterSourceModal = React.lazy(() =>
+  import("./components/registry/RegisterSourceModal").then((m) => ({ default: m.RegisterSourceModal }))
+);
+const ImportOpenAPIModal = React.lazy(() =>
+  import("./components/registry/ImportOpenAPIModal").then((m) => ({ default: m.ImportOpenAPIModal }))
+);
+const EndpointRulesModal = React.lazy(() =>
+  import("./components/registry/EndpointRulesModal").then((m) => ({ default: m.EndpointRulesModal }))
+);
+
 export default function App(): JSX.Element {
   const [activeTab, setActiveTab] = useState<TabType>("operation");
-  const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [isRefreshingHealth, setIsRefreshingHealth] = useState(false);
-  const [workspaces, setWorkspaces] = useState<WorkspaceItem[]>([]);
-  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string>("");
-  const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
-  const [apiSources, setApiSources] = useState<APISourceItem[]>([]);
-  const [safetyRules, setSafetyRules] = useState<SafetyRule[]>([]);
-  const [monitorStatus, setMonitorStatus] = useState<MonitorStatusResponse | null>(null);
-  const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
-  const [agentRuns, setAgentRuns] = useState<AgentRunItem[]>([]);
-  const [isRefreshingAudit, setIsRefreshingAudit] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
+  const {
+    health,
+    isRefreshingHealth,
+    refreshHealth,
+    workspaces,
+    setWorkspaces,
+    selectedWorkspaceId,
+    setSelectedWorkspaceId,
+    endpoints,
+    setEndpoints,
+    apiSources,
+    loadSourcesData,
+    safetyRules,
+    setSafetyRules,
+    monitorStatus,
+    setMonitorStatus,
+    auditEvents,
+    agentRuns,
+    isRefreshingAudit,
+    loadAuditData,
+    isLoading,
+  } = useWorkspaceData(activeTab);
+
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [targetAddEndpointSource, setTargetAddEndpointSource] = useState<APISourceItem | null>(null);
   const [isRegisterSourceModalOpen, setIsRegisterSourceModalOpen] = useState(false);
@@ -78,35 +94,6 @@ export default function App(): JSX.Element {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editingEndpoint, setEditingEndpoint] = useState<EndpointItem | null>(null);
   const [rulesEndpoint, setRulesEndpoint] = useState<EndpointItem | null>(null);
-
-  // Load API Sources
-  const loadSourcesData = useCallback(async (wsId: string) => {
-    if (!wsId) return;
-    try {
-      const data = await fetchWorkspaceSources(wsId);
-      setApiSources(data);
-    } catch (err) {
-      console.error("Sources fetch failed:", err);
-      setApiSources([]);
-    }
-  }, []);
-
-  // Load audit trail events and runs
-  const loadAuditData = useCallback(async () => {
-    setIsRefreshingAudit(true);
-    try {
-      const [eventsData, runsData] = await Promise.all([
-        fetchAuditEvents().catch(() => []),
-        fetchAgentRuns().catch(() => []),
-      ]);
-      setAuditEvents(eventsData);
-      setAgentRuns(runsData);
-    } catch (err) {
-      console.error("Audit data fetch failed:", err);
-    } finally {
-      setIsRefreshingAudit(false);
-    }
-  }, []);
 
   // Operational State for Mission Deck
   const [prompt, setPrompt] = useState(
@@ -138,108 +125,6 @@ export default function App(): JSX.Element {
   }, []);
 
   const abortControllerRef = useRef<AbortController | null>(null);
-
-  // Fetch telemetry and health
-  const refreshHealth = useCallback(async () => {
-    setIsRefreshingHealth(true);
-    try {
-      const data = await fetchHealth();
-      setHealth(data);
-    } catch (err) {
-      console.error("Health fetch error:", err);
-    } finally {
-      setIsRefreshingHealth(false);
-    }
-  }, []);
-
-  // Initial load
-  useEffect(() => {
-    let isMounted = true;
-
-    async function initializePlatform() {
-      setIsLoading(true);
-      try {
-        const [healthData, workspacesData, rulesData] = await Promise.all([
-          fetchHealth().catch(() => null),
-          fetchWorkspaces().catch(() => []),
-          fetchSafetyRules().catch(() => []),
-        ]);
-
-        if (!isMounted) return;
-
-        if (healthData) setHealth(healthData);
-        if (workspacesData && workspacesData.length > 0) {
-          setWorkspaces(workspacesData);
-          setSelectedWorkspaceId(workspacesData[0].id);
-        }
-        if (rulesData) setSafetyRules(rulesData);
-        loadAuditData();
-      } catch (error) {
-        console.error("Platform initialization failed:", error);
-      } finally {
-        if (isMounted) setIsLoading(false);
-      }
-    }
-
-    initializePlatform();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [loadAuditData]);
-
-  // Fetch audit data on tab switch
-  useEffect(() => {
-    if (activeTab === "audit") {
-      loadAuditData();
-      fetchSafetyRules().then(setSafetyRules).catch(() => {});
-      fetchMonitorStatus().then(setMonitorStatus).catch(() => {});
-    }
-  }, [activeTab, loadAuditData]);
-
-  // Poll background scheduled rule monitor status every 10s
-  useEffect(() => {
-    let active = true;
-    const poll = () => {
-      fetchMonitorStatus()
-        .then((st) => {
-          if (active) setMonitorStatus(st);
-        })
-        .catch(() => {});
-    };
-    poll();
-    const timer = setInterval(poll, 10000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
-
-
-  // Fetch endpoints and API sources whenever workspace changes
-  useEffect(() => {
-    if (!selectedWorkspaceId) {
-      setEndpoints([]);
-      setApiSources([]);
-      return;
-    }
-
-    let isMounted = true;
-    fetchWorkspaceEndpoints(selectedWorkspaceId)
-      .then((data) => {
-        if (isMounted) setEndpoints(data);
-      })
-      .catch((err) => {
-        console.error("Endpoints fetch failed:", err);
-        if (isMounted) setEndpoints([]);
-      });
-
-    loadSourcesData(selectedWorkspaceId);
-
-    return () => {
-      isMounted = false;
-    };
-  }, [selectedWorkspaceId, loadSourcesData]);
 
   // Handle register source and endpoints
   const handleCreateSource = async (payload: CreateAPISourcePayload) => {
@@ -1087,82 +972,94 @@ export default function App(): JSX.Element {
                   )}
                 </div>
 
-                {/* Modals */}
-                <AddEndpointModal
-                  isOpen={isAddModalOpen}
-                  onClose={() => {
-                    setIsAddModalOpen(false);
-                    setTargetAddEndpointSource(null);
-                  }}
-                  onSubmit={handleCreateEndpoint}
-                  workspaceName={activeWorkspace?.name || "Workspace"}
-                  targetSource={targetAddEndpointSource}
-                  sources={apiSources}
-                />
+                {/* Lazy-Loaded Modals */}
+                <Suspense fallback={null}>
+                  {isAddModalOpen && (
+                    <AddEndpointModal
+                      isOpen={isAddModalOpen}
+                      onClose={() => {
+                        setIsAddModalOpen(false);
+                        setTargetAddEndpointSource(null);
+                      }}
+                      onSubmit={handleCreateEndpoint}
+                      workspaceName={activeWorkspace?.name || "Workspace"}
+                      targetSource={targetAddEndpointSource}
+                      sources={apiSources}
+                    />
+                  )}
 
-                <EditEndpointModal
-                  isOpen={isEditModalOpen}
-                  onClose={() => {
-                    setIsEditModalOpen(false);
-                    setEditingEndpoint(null);
-                  }}
-                  endpoint={editingEndpoint}
-                  onSubmit={handleUpdateEndpoint}
-                  workspaceName={activeWorkspace?.name || "Workspace"}
-                />
+                  {isEditModalOpen && (
+                    <EditEndpointModal
+                      isOpen={isEditModalOpen}
+                      onClose={() => {
+                        setIsEditModalOpen(false);
+                        setEditingEndpoint(null);
+                      }}
+                      endpoint={editingEndpoint}
+                      onSubmit={handleUpdateEndpoint}
+                      workspaceName={activeWorkspace?.name || "Workspace"}
+                    />
+                  )}
 
-                <RegisterSourceModal
-                  isOpen={isRegisterSourceModalOpen}
-                  onClose={() => setIsRegisterSourceModalOpen(false)}
-                  onSubmit={handleCreateSource}
-                  workspaceName={activeWorkspace?.name || "Workspace"}
-                />
+                  {isRegisterSourceModalOpen && (
+                    <RegisterSourceModal
+                      isOpen={isRegisterSourceModalOpen}
+                      onClose={() => setIsRegisterSourceModalOpen(false)}
+                      onSubmit={handleCreateSource}
+                      workspaceName={activeWorkspace?.name || "Workspace"}
+                    />
+                  )}
 
-                <ImportOpenAPIModal
-                  isOpen={isImportModalOpen}
-                  onClose={() => setIsImportModalOpen(false)}
-                  workspaceName={activeWorkspace?.name || "Workspace"}
-                  onPreview={(file: File) => {
-                    if (!selectedWorkspaceId) {
-                      return Promise.reject(new Error("No workspace selected."));
-                    }
-                    return previewOpenAPISourceImport(selectedWorkspaceId, file);
-                  }}
-                  onImport={async (file: File, options: ImportOpenAPISourceOptions) => {
-                    if (!selectedWorkspaceId) return;
-                    await importOpenAPISource(selectedWorkspaceId, file, options);
-                    await Promise.all([
-                      loadSourcesData(selectedWorkspaceId),
-                      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
-                      loadAuditData(),
-                    ]);
-                  }}
-                  onPreviewUrl={(url: string) => {
-                    if (!selectedWorkspaceId) {
-                      return Promise.reject(new Error("No workspace selected."));
-                    }
-                    return previewOpenAPIURLImport(selectedWorkspaceId, url);
-                  }}
-                  onImportUrl={async (url: string, options: ImportOpenAPISourceOptions) => {
-                    if (!selectedWorkspaceId) return;
-                    await importOpenAPIURLSource(selectedWorkspaceId, url, options);
-                    await Promise.all([
-                      loadSourcesData(selectedWorkspaceId),
-                      fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
-                      loadAuditData(),
-                    ]);
-                  }}
-                />
+                  {isImportModalOpen && (
+                    <ImportOpenAPIModal
+                      isOpen={isImportModalOpen}
+                      onClose={() => setIsImportModalOpen(false)}
+                      workspaceName={activeWorkspace?.name || "Workspace"}
+                      onPreview={(file: File) => {
+                        if (!selectedWorkspaceId) {
+                          return Promise.reject(new Error("No workspace selected."));
+                        }
+                        return previewOpenAPISourceImport(selectedWorkspaceId, file);
+                      }}
+                      onImport={async (file: File, options: ImportOpenAPISourceOptions) => {
+                        if (!selectedWorkspaceId) return;
+                        await importOpenAPISource(selectedWorkspaceId, file, options);
+                        await Promise.all([
+                          loadSourcesData(selectedWorkspaceId),
+                          fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+                          loadAuditData(),
+                        ]);
+                      }}
+                      onPreviewUrl={(url: string) => {
+                        if (!selectedWorkspaceId) {
+                          return Promise.reject(new Error("No workspace selected."));
+                        }
+                        return previewOpenAPIURLImport(selectedWorkspaceId, url);
+                      }}
+                      onImportUrl={async (url: string, options: ImportOpenAPISourceOptions) => {
+                        if (!selectedWorkspaceId) return;
+                        await importOpenAPIURLSource(selectedWorkspaceId, url, options);
+                        await Promise.all([
+                          loadSourcesData(selectedWorkspaceId),
+                          fetchWorkspaceEndpoints(selectedWorkspaceId).then(setEndpoints),
+                          loadAuditData(),
+                        ]);
+                      }}
+                    />
+                  )}
 
-                <EndpointRulesModal
-                  isOpen={rulesEndpoint !== null}
-                  onClose={() => setRulesEndpoint(null)}
-                  endpoint={rulesEndpoint}
-                  onRulesChanged={() => {
-                    fetchSafetyRules().then(setSafetyRules).catch(() => {});
-                    loadAuditData();
-                  }}
-                />
+                  {rulesEndpoint !== null && (
+                    <EndpointRulesModal
+                      isOpen={rulesEndpoint !== null}
+                      onClose={() => setRulesEndpoint(null)}
+                      endpoint={rulesEndpoint}
+                      onRulesChanged={() => {
+                        fetchSafetyRules(selectedWorkspaceId || undefined).then(setSafetyRules).catch(() => {});
+                        loadAuditData();
+                      }}
+                    />
+                  )}
+                </Suspense>
               </div>
             )}
 

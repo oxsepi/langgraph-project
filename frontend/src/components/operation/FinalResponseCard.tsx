@@ -1,6 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { Suspense, useMemo, useState } from "react";
 import { Check, Copy, Sparkles } from "lucide-react";
-import { ChartBlock, parseResponseSegments } from "./ChartBlock";
+import { parseResponseSegments } from "../../utils/chartParser";
+
+const LazyChartBlock = React.lazy(() =>
+  import("./ChartBlock").then((m) => ({ default: m.ChartBlock }))
+);
 
 interface FinalResponseCardProps {
   response: string;
@@ -73,7 +77,16 @@ export const FinalResponseCard: React.FC<FinalResponseCardProps> = ({
           <div className="flex flex-col space-y-2">
             {segments.map((seg, idx) =>
               seg.kind === "chart" ? (
-                <ChartBlock key={`chart-${idx}`} spec={seg.spec} />
+                <Suspense
+                  key={`chart-${idx}`}
+                  fallback={
+                    <div className="my-3 h-40 rounded-xl border border-surface-border bg-surface-base/60 flex items-center justify-center text-xs font-mono text-gray-500 animate-pulse">
+                      Loading interactive chart...
+                    </div>
+                  }
+                >
+                  <LazyChartBlock spec={seg.spec} />
+                </Suspense>
               ) : (
                 <div
                   key={`text-${idx}`}

@@ -25,6 +25,8 @@ export const EditEndpointModal: React.FC<EditEndpointModalProps> = ({
   const [paramName, setParamName] = useState("");
   const [paramType, setParamType] = useState<"string" | "number">("string");
   const [paramRequired, setParamRequired] = useState(true);
+  const [maxRetries, setMaxRetries] = useState("0");
+  const [backoffSeconds, setBackoffSeconds] = useState("0.5");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -35,6 +37,8 @@ export const EditEndpointModal: React.FC<EditEndpointModalProps> = ({
       setHttpMethod(endpoint.http_method || "GET");
       setPath(endpoint.path || "/");
       setDescription(endpoint.description || "");
+      setMaxRetries(String(endpoint.retry_config?.max_retries ?? 0));
+      setBackoffSeconds(String(endpoint.retry_config?.backoff_seconds ?? 0.5));
       setError(null);
     }
   }, [endpoint]);
@@ -67,6 +71,10 @@ export const EditEndpointModal: React.FC<EditEndpointModalProps> = ({
               },
             ]
           : undefined,
+        retry_config: {
+          max_retries: Math.max(0, Math.min(5, parseInt(maxRetries, 10) || 0)),
+          backoff_seconds: Math.max(0, Math.min(10, parseFloat(backoffSeconds) || 0.5)),
+        },
       };
 
       await onSubmit(endpoint.id, payload);
@@ -232,6 +240,38 @@ export const EditEndpointModal: React.FC<EditEndpointModalProps> = ({
                 >
                   {paramRequired ? "REQ" : "OPT"}
                 </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Retry Policy */}
+          <div className="p-3 rounded-xl bg-surface-base/50 border border-surface-border/60 flex flex-col space-y-2">
+            <label className="text-[10px] font-mono uppercase text-gray-400 font-bold">
+              Retry Policy (Transient Network / 5xx / 429)
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex flex-col space-y-1">
+                <label className="text-[10px] font-mono text-gray-400">Max Retries (0 - 5)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5}
+                  value={maxRetries}
+                  onChange={(e) => setMaxRetries(e.target.value)}
+                  className="tactile-concave rounded-lg px-2.5 py-1.5 text-xs font-mono text-white border border-surface-border outline-none"
+                />
+              </div>
+              <div className="flex flex-col space-y-1">
+                <label className="text-[10px] font-mono text-gray-400">Base Backoff (sec)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10}
+                  step={0.1}
+                  value={backoffSeconds}
+                  onChange={(e) => setBackoffSeconds(e.target.value)}
+                  className="tactile-concave rounded-lg px-2.5 py-1.5 text-xs font-mono text-white border border-surface-border outline-none"
+                />
               </div>
             </div>
           </div>

@@ -13,6 +13,12 @@ export interface UpdateWorkspacePayload {
   system_prompt?: string | null;
 }
 
+export interface RetryConfig {
+  max_retries?: number;
+  backoff_seconds?: number;
+  backoff_factor?: number;
+}
+
 export interface EndpointItem {
   id: string;
   api_source_id?: string | null;
@@ -22,6 +28,7 @@ export interface EndpointItem {
   http_method: "GET" | "POST" | "PUT" | "DELETE" | string;
   path: string;
   is_enabled: boolean;
+  retry_config?: RetryConfig;
 }
 
 export interface CreateEndpointPayload {
@@ -43,6 +50,7 @@ export interface UpdateEndpointPayload {
   path?: string;
   is_enabled?: boolean;
   parameters?: ParameterDefinition[];
+  retry_config?: RetryConfig;
 }
 
 export interface APISourceItem {

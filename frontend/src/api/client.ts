@@ -58,8 +58,11 @@ export async function fetchWorkspaceEndpoints(workspaceId: string): Promise<Endp
   return handleResponse<EndpointItem[]>(res);
 }
 
-export async function fetchSafetyRules(): Promise<SafetyRule[]> {
-  const res = await fetch(`${BASE_URL}/rules`);
+export async function fetchSafetyRules(workspaceId?: string): Promise<SafetyRule[]> {
+  const url = workspaceId
+    ? `${BASE_URL}/rules?workspace_id=${encodeURIComponent(workspaceId)}`
+    : `${BASE_URL}/rules`;
+  const res = await fetch(url);
   return handleResponse<SafetyRule[]>(res);
 }
 
@@ -95,16 +98,24 @@ export async function createWorkspaceEndpoint(
   return handleResponse<EndpointItem>(res);
 }
 
-export async function fetchAuditEvents(severity?: string): Promise<AuditEventItem[]> {
-  const url = severity
-    ? `${BASE_URL}/audit-events?severity=${encodeURIComponent(severity)}`
-    : `${BASE_URL}/audit-events`;
+export async function fetchAuditEvents(
+  severity?: string,
+  workspaceId?: string
+): Promise<AuditEventItem[]> {
+  const params = new URLSearchParams();
+  if (severity) params.set("severity", severity);
+  if (workspaceId) params.set("workspace_id", workspaceId);
+  const qs = params.toString();
+  const url = qs ? `${BASE_URL}/audit-events?${qs}` : `${BASE_URL}/audit-events`;
   const res = await fetch(url);
   return handleResponse<AuditEventItem[]>(res);
 }
 
-export async function fetchAgentRuns(): Promise<AgentRunItem[]> {
-  const res = await fetch(`${BASE_URL}/agent-runs`);
+export async function fetchAgentRuns(workspaceId?: string): Promise<AgentRunItem[]> {
+  const url = workspaceId
+    ? `${BASE_URL}/agent-runs?workspace_id=${encodeURIComponent(workspaceId)}`
+    : `${BASE_URL}/agent-runs`;
+  const res = await fetch(url);
   return handleResponse<AgentRunItem[]>(res);
 }
 
