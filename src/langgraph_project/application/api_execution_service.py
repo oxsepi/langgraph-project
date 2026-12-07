@@ -3,9 +3,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 import uuid
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
@@ -54,6 +55,89 @@ class _ParameterSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class _RetryPolicy:
+    max_retries: int = 0
+    backoff_seconds: float = 0.5
+    backoff_factor: float = 2.0
+    retry_statuses: frozenset[int] = frozenset({429, 500, 502, 503, 504})
+    retry_on_timeout: bool = True
+    retry_on_connection_error: bool = True
+
+
+_DEFAULT_RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+_MAX_ALLOWED_RETRIES = 5
+_MAX_BACKOFF_SECONDS = 10.0
+
+
+def _parse_retry_policy(raw: Mapping[str, Any] | None) -> _RetryPolicy:
+    if not isinstance(raw, Mapping) or not raw:
+        return _RetryPolicy()
+
+    raw_max = raw.get("max_retries", 0)
+    try:
+        max_retries = int(raw_max)
+    except (TypeError, ValueError):
+        max_retries = 0
+    max_retries = max(0, min(max_retries, _MAX_ALLOWED_RETRIES))
+
+    raw_backoff = raw.get("backoff_seconds", 0.5)
+    try:
+        backoff_seconds = float(raw_backoff)
+    except (TypeError, ValueError):
+        backoff_seconds = 0.5
+    backoff_seconds = max(0.0, min(backoff_seconds, _MAX_BACKOFF_SECONDS))
+
+    raw_factor = raw.get("backoff_factor", 2.0)
+    try:
+        backoff_factor = float(raw_factor)
+    except (TypeError, ValueError):
+        backoff_factor = 2.0
+    backoff_factor = max(1.0, min(backoff_factor, 4.0))
+
+    raw_statuses = raw.get("retry_statuses")
+    if isinstance(raw_statuses, (list, tuple, set)):
+        parsed_statuses: set[int] = set()
+        for code in raw_statuses:
+            if isinstance(code, int) and not isinstance(code, bool):
+                parsed_statuses.add(code)
+        retry_statuses = frozenset(parsed_statuses) if parsed_statuses else _DEFAULT_RETRY_STATUSES
+    else:
+        retry_statuses = _DEFAULT_RETRY_STATUSES
+
+    retry_on_timeout = bool(raw.get("retry_on_timeout", True))
+    retry_on_connection_error = bool(raw.get("retry_on_connection_error", True))
+
+    return _RetryPolicy(
+        max_retries=max_retries,
+        backoff_seconds=backoff_seconds,
+        backoff_factor=backoff_factor,
+        retry_statuses=retry_statuses,
+        retry_on_timeout=retry_on_timeout,
+        retry_on_connection_error=retry_on_connection_error,
+    )
+
+
+def _is_retryable_result(result: APIResult, policy: _RetryPolicy) -> bool:
+    if result.status == "success" or result.error is None:
+        return False
+    error_type = result.error.type
+    if error_type == "APITimeoutError":
+        return policy.retry_on_timeout
+    if error_type == "APIConnectionError":
+        return policy.retry_on_connection_error
+    if error_type == "APIHTTPError":
+        status_code = None
+        if isinstance(result.metadata, Mapping):
+            status_code = result.metadata.get("http_status") or result.metadata.get("status_code")
+        elif result.metadata is not None:
+            status_code = getattr(result.metadata, "http_status", None) or getattr(
+                result.metadata, "status_code", None
+            )
+        return status_code in policy.retry_statuses
+    return False
+
+
+@dataclass(frozen=True, slots=True)
 class _ExecutionPlan:
     workspace_id: uuid.UUID
     source_id: uuid.UUID
@@ -68,6 +152,7 @@ class _ExecutionPlan:
     auth_config: dict[str, Any]
     secret_ref: str | None
     parameters: tuple[_ParameterSpec, ...]
+    retry_config: dict[str, Any] = field(default_factory=dict)
 
 
 SessionContextFactory = Callable[[], AbstractContextManager[Session]]
@@ -98,10 +183,12 @@ class APIExecutionService:
         session_context: SessionContextFactory | None = None,
         secret_provider: SecretProvider | None = None,
         manager_factory: Callable[[APIRegistry], APIManager] = APIManager,
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self._session_context = session_context or _default_session_context
         self._secret_provider = secret_provider or EnvSecretProvider()
         self._manager_factory = manager_factory
+        self._sleep_fn = sleep_fn
 
     def execute(
         self,
@@ -146,18 +233,29 @@ class APIExecutionService:
         with self._session_context() as session:
             ExecutionRepository(session).mark_running(execution_id)
 
+        retry_policy = _parse_retry_policy(plan.retry_config)
         manager: APIManager | None = None
         try:
             registry = APIRegistry([config])
             manager = self._manager_factory(registry)
-            api_result = manager.fetch(
-                config.name,
-                request["path"],
-                method=plan.method,
-                params=request["query"],
-                headers=request["headers"],
-                json_body=json_body,
-            )
+            api_result: APIResult | None = None
+            for retry_idx in range(retry_policy.max_retries + 1):
+                api_result = manager.fetch(
+                    config.name,
+                    request["path"],
+                    method=plan.method,
+                    params=request["query"],
+                    headers=request["headers"],
+                    json_body=json_body,
+                )
+                if retry_idx >= retry_policy.max_retries or not _is_retryable_result(
+                    api_result, retry_policy
+                ):
+                    break
+                delay = retry_policy.backoff_seconds * (retry_policy.backoff_factor ** retry_idx)
+                if delay > 0:
+                    self._sleep_fn(delay)
+            assert api_result is not None
         except Exception:
             # Never persist exception text here: third-party exceptions can contain
             # URLs, query values, or credentials. The connector sanitizes its own errors.
@@ -251,6 +349,7 @@ class APIExecutionService:
                 auth_config=auth_config,
                 secret_ref=secret_ref,
                 parameters=parameters,
+                retry_config=dict(getattr(version, "retry_config", None) or {}),
             )
 
     def _build_api_config(self, plan: _ExecutionPlan) -> APIConfig:

@@ -450,3 +450,111 @@ def test_execute_rejects_non_json_serializable_body_before_database_access(plan)
     service = APIExecutionService(secret_provider=FakeSecretProvider())
     with pytest.raises(ParameterValidationError, match="JSON serializable"):
         service.execute(plan.workspace_id, plan.endpoint_id, json_body={"bad": object()})
+
+
+def test_execute_retries_transient_503_and_timeout_with_exponential_backoff(monkeypatch, plan):
+    events = []
+    sessions = []
+    sleeps: list[float] = []
+    responses = [
+        APIResult(
+            api_name="sample-api",
+            endpoint="/wells/1/measurements",
+            status="error",
+            metadata={"http_status": 503},
+            error=APIErrorDetail(type="APIHTTPError", message="Service unavailable"),
+        ),
+        APIResult(
+            api_name="sample-api",
+            endpoint="/wells/1/measurements",
+            status="error",
+            metadata={},
+            error=APIErrorDetail(type="APITimeoutError", message="Timed out"),
+        ),
+        APIResult(
+            api_name="sample-api",
+            endpoint="/wells/1/measurements",
+            status="success",
+            data={"ok": True},
+            metadata={"http_status": 200},
+        ),
+    ]
+
+    class SequenceManager:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def fetch(self, *args, **kwargs):
+            self.calls += 1
+            return responses.pop(0)
+
+        def close(self) -> None:
+            pass
+
+    manager = SequenceManager()
+    retry_plan = replace(
+        plan,
+        retry_config={"max_retries": 3, "backoff_seconds": 0.25, "backoff_factor": 2.0},
+    )
+    service = APIExecutionService(
+        session_context=lambda: fake_session_context(events, sessions),
+        secret_provider=FakeSecretProvider(),
+        manager_factory=lambda registry: manager,
+        sleep_fn=sleeps.append,
+    )
+    monkeypatch.setattr(service, "_load_plan", lambda workspace_id, endpoint_id: retry_plan)
+    monkeypatch.setattr(
+        "langgraph_project.application.api_execution_service.ExecutionRepository",
+        FakeExecutionRepository,
+    )
+
+    result = service.execute(plan.workspace_id, plan.endpoint_id, parameters={"well_id": "1"})
+
+    assert result.status == "succeeded"
+    assert result.data == {"ok": True}
+    assert manager.calls == 3
+    assert sleeps == [0.25, 0.5]
+
+
+def test_execute_does_not_retry_non_retryable_400_error(monkeypatch, plan):
+    events = []
+    sessions = []
+    sleeps: list[float] = []
+
+    class CountingManager:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def fetch(self, *args, **kwargs):
+            self.calls += 1
+            return APIResult(
+                api_name="sample-api",
+                endpoint="/wells/1/measurements",
+                status="error",
+                metadata={"http_status": 400},
+                error=APIErrorDetail(type="APIHTTPError", message="Bad request"),
+            )
+
+        def close(self) -> None:
+            pass
+
+    manager = CountingManager()
+    retry_plan = replace(plan, retry_config={"max_retries": 3, "backoff_seconds": 0.5})
+    service = APIExecutionService(
+        session_context=lambda: fake_session_context(events, sessions),
+        secret_provider=FakeSecretProvider(),
+        manager_factory=lambda registry: manager,
+        sleep_fn=sleeps.append,
+    )
+    monkeypatch.setattr(service, "_load_plan", lambda workspace_id, endpoint_id: retry_plan)
+    monkeypatch.setattr(
+        "langgraph_project.application.api_execution_service.ExecutionRepository",
+        FakeExecutionRepository,
+    )
+
+    result = service.execute(plan.workspace_id, plan.endpoint_id, parameters={"well_id": "1"})
+
+    assert result.status == "failed"
+    assert result.http_status == 400
+    assert manager.calls == 1
+    assert sleeps == []
