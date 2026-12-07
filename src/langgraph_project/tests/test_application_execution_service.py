@@ -124,7 +124,7 @@ def test_auth_modes_without_secret_are_rejected(plan):
         service._build_api_config(auth_plan)
 
 
-@pytest.mark.parametrize("auth_type", ["basic", "oauth2"])
+@pytest.mark.parametrize("auth_type", ["digest", "unknown_mode"])
 def test_unsupported_auth_modes_fail_explicitly(plan, auth_type):
     auth_plan = replace(plan, auth_type=auth_type)
     service = APIExecutionService(secret_provider=FakeSecretProvider())
@@ -558,3 +558,104 @@ def test_execute_does_not_retry_non_retryable_400_error(monkeypatch, plan):
     assert result.http_status == 400
     assert manager.calls == 1
     assert sleeps == []
+
+
+def test_api_key_query_placement_sets_default_params_and_blocks_conflict(plan):
+    query_auth_plan = replace(
+        plan,
+        auth_type="api_key",
+        auth_config={"placement": "query", "param_name": "appid"},
+        secret_ref="OPENWEATHER_KEY",
+        parameters=(
+            plan.parameters[0],
+            _ParameterSpec("appid", "query", "string", False, None, None),
+        ),
+    )
+    service = APIExecutionService(secret_provider=FakeSecretProvider({"OPENWEATHER_KEY": "secret-owm-123"}))
+    config = service._build_api_config(query_auth_plan)
+    assert config.api_key is None
+    assert config.default_params == {"appid": "secret-owm-123"}
+
+    with pytest.raises(ParameterValidationError, match="conflicts with the configured authentication parameter"):
+        service._build_request(query_auth_plan, {"well_id": "1", "appid": "override-attempt"})
+
+
+def test_basic_auth_builds_base64_authorization_header(plan):
+    import base64
+
+    basic_plan = replace(
+        plan,
+        auth_type="basic",
+        auth_config={"username": "svc_user"},
+        secret_ref="SVC_PASS",
+    )
+    service = APIExecutionService(secret_provider=FakeSecretProvider({"SVC_PASS": "s3cr3t!"}))
+    config = service._build_api_config(basic_plan)
+    expected = base64.b64encode(b"svc_user:s3cr3t!").decode("ascii")
+    assert config.api_key_header == "Authorization"
+    assert config.api_key is not None
+    assert config.api_key.get_secret_value() == f"Basic {expected}"
+
+    missing_user_plan = replace(basic_plan, auth_config={})
+    with pytest.raises(AuthenticationConfigurationError, match="requires username"):
+        service._build_api_config(missing_user_plan)
+
+
+def test_oauth2_client_credentials_fetches_caches_and_refreshes_token(plan):
+    import httpx
+    from langgraph_project.application.oauth2_token_manager import OAuth2TokenManager
+
+    now = [1000.0]
+    token_calls: list[dict] = []
+
+    def fake_post(url, *, data=None, headers=None, timeout=None):
+        token_calls.append({"url": url, "data": data})
+        idx = len(token_calls)
+        return httpx.Response(
+            200,
+            json={"access_token": f"tok_{idx}", "expires_in": 300},
+            request=httpx.Request("POST", url),
+        )
+
+    token_manager = OAuth2TokenManager(
+        http_post=fake_post,
+        clock=lambda: now[0],
+        refresh_margin_seconds=60.0,
+    )
+    oauth_plan = replace(
+        plan,
+        auth_type="oauth2",
+        auth_config={
+            "token_url": "https://auth.example.com/oauth/token",
+            "client_id": "client-123",
+            "scope": "read:all",
+        },
+        secret_ref="OAUTH_SECRET",
+    )
+    service = APIExecutionService(
+        secret_provider=FakeSecretProvider({"OAUTH_SECRET": "top-secret"}),
+        oauth2_token_manager=token_manager,
+    )
+
+    # First call fetches tok_1
+    cfg1 = service._build_api_config(oauth_plan)
+    assert cfg1.api_key_header == "Authorization"
+    assert cfg1.api_key is not None
+    assert cfg1.api_key.get_secret_value() == "Bearer tok_1"
+    assert len(token_calls) == 1
+    assert token_calls[0]["data"]["grant_type"] == "client_credentials"
+    assert token_calls[0]["data"]["scope"] == "read:all"
+
+    # Second call within validity window uses cache (no extra HTTP call)
+    now[0] = 1100.0
+    cfg2 = service._build_api_config(oauth_plan)
+    assert cfg2.api_key is not None
+    assert cfg2.api_key.get_secret_value() == "Bearer tok_1"
+    assert len(token_calls) == 1
+
+    # Call within 60s refresh margin automatically refreshes to tok_2
+    now[0] = 1250.0
+    cfg3 = service._build_api_config(oauth_plan)
+    assert cfg3.api_key is not None
+    assert cfg3.api_key.get_secret_value() == "Bearer tok_2"
+    assert len(token_calls) == 2

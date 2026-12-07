@@ -62,10 +62,14 @@ export interface APISourceItem {
 }
 
 export interface AuthConfigPayload {
-  auth_type: "none" | "api_key" | "bearer";
+  auth_type: "none" | "api_key" | "bearer" | "basic" | "oauth2";
   header_name?: string;
   param_name?: string;
   placement?: "header" | "query";
+  username?: string;
+  token_url?: string;
+  client_id?: string;
+  scope?: string;
   secret_ref?: string;
   secret_value?: string;
 }

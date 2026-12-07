@@ -102,10 +102,14 @@ class UpdateEndpointRequest(BaseModel):
 
 class AuthConfigInput(BaseModel):
     """Authentication configuration for registering an API Source."""
-    auth_type: Literal["none", "api_key", "bearer"] = "none"
+    auth_type: Literal["none", "api_key", "bearer", "basic", "oauth2"] = "none"
     header_name: str = "X-API-Key"
     param_name: str | None = None
     placement: Literal["header", "query"] = "header"
+    username: str | None = None
+    token_url: str | None = None
+    client_id: str | None = None
+    scope: str | None = None
     secret_ref: str | None = None
     secret_value: str | None = None
 

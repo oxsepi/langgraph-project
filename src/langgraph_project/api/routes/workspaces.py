@@ -234,7 +234,7 @@ def create_workspace_source(
     # 2. Configure Auth
     auth_type = payload.auth.auth_type
     secret_ref = payload.auth.secret_ref
-    if not secret_ref and auth_type in ("api_key", "bearer"):
+    if not secret_ref and auth_type in ("api_key", "bearer", "basic", "oauth2"):
         clean_name = "".join(c if c.isalnum() else "_" for c in payload.name).upper()
         secret_ref = f"{clean_name}_KEY"
 
@@ -259,16 +259,26 @@ def create_workspace_source(
         except Exception:
             pass
 
+    auth_extra_config: dict[str, Any] = {
+        "header_name": payload.auth.header_name,
+        "param_name": payload.auth.param_name,
+        "placement": payload.auth.placement,
+    }
+    if payload.auth.username:
+        auth_extra_config["username"] = payload.auth.username.strip()
+    if payload.auth.token_url:
+        auth_extra_config["token_url"] = payload.auth.token_url.strip()
+    if payload.auth.client_id:
+        auth_extra_config["client_id"] = payload.auth.client_id.strip()
+    if payload.auth.scope:
+        auth_extra_config["scope"] = payload.auth.scope.strip()
+
     auth_config_record = APIAuthConfig(
         id=uuid.uuid4(),
         api_source_id=source_id,
         auth_type=auth_type,
-        config={
-            "header_name": payload.auth.header_name,
-            "param_name": payload.auth.param_name,
-            "placement": payload.auth.placement,
-        },
-        secret_ref=secret_ref if auth_type in ("api_key", "bearer") else None,
+        config=auth_extra_config,
+        secret_ref=secret_ref if auth_type in ("api_key", "bearer", "basic", "oauth2") else None,
         is_active=True,
     )
     session.add(auth_config_record)

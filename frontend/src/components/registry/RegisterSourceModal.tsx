@@ -36,10 +36,14 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
   const [description, setDescription] = useState("");
 
   // Auth Config
-  const [authType, setAuthType] = useState<"none" | "api_key" | "bearer">("none");
+  const [authType, setAuthType] = useState<"none" | "api_key" | "bearer" | "basic" | "oauth2">("none");
   const [headerName, setHeaderName] = useState("X-API-Key");
   const [paramName, setParamName] = useState("appid");
   const [placement, setPlacement] = useState<"header" | "query">("header");
+  const [authUsername, setAuthUsername] = useState("");
+  const [oauthTokenUrl, setOauthTokenUrl] = useState("");
+  const [oauthClientId, setOauthClientId] = useState("");
+  const [oauthScope, setOauthScope] = useState("");
   const [secretKey, setSecretKey] = useState("");
   const [secretRef, setSecretRef] = useState("");
 
@@ -172,6 +176,10 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
           header_name: headerName.trim() || undefined,
           param_name: paramName.trim() || undefined,
           placement: placement,
+          username: authType === "basic" ? authUsername.trim() || undefined : undefined,
+          token_url: authType === "oauth2" ? oauthTokenUrl.trim() || undefined : undefined,
+          client_id: authType === "oauth2" ? oauthClientId.trim() || undefined : undefined,
+          scope: authType === "oauth2" ? oauthScope.trim() || undefined : undefined,
           secret_ref: secretRef.trim() || undefined,
           secret_value: secretKey.trim() || undefined,
         },
@@ -417,7 +425,7 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
                 Select Authentication Mode
               </label>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
                 <button
                   type="button"
                   onClick={() => setAuthType("none")}
@@ -428,7 +436,7 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
                   }`}
                 >
                   <Globe className="w-5 h-5" />
-                  <span className="text-xs font-mono font-bold">Public (None)</span>
+                  <span className="text-[11px] font-mono font-bold">Public</span>
                 </button>
 
                 <button
@@ -441,7 +449,7 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
                   }`}
                 >
                   <Key className="w-5 h-5" />
-                  <span className="text-xs font-mono font-bold">API Key</span>
+                  <span className="text-[11px] font-mono font-bold">API Key</span>
                 </button>
 
                 <button
@@ -454,7 +462,33 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
                   }`}
                 >
                   <Lock className="w-5 h-5" />
-                  <span className="text-xs font-mono font-bold">Bearer Token</span>
+                  <span className="text-[11px] font-mono font-bold">Bearer</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAuthType("basic")}
+                  className={`p-3 rounded-xl border flex flex-col items-center space-y-1.5 cursor-pointer transition-all ${
+                    authType === "basic"
+                      ? "tactile-convex border-amber-500 text-amber-400"
+                      : "tactile-concave border-surface-border text-gray-400 hover:text-white"
+                  }`}
+                >
+                  <ShieldCheck className="w-5 h-5" />
+                  <span className="text-[11px] font-mono font-bold">Basic</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setAuthType("oauth2")}
+                  className={`p-3 rounded-xl border flex flex-col items-center space-y-1.5 cursor-pointer transition-all ${
+                    authType === "oauth2"
+                      ? "tactile-convex border-purple-500 text-purple-400"
+                      : "tactile-concave border-surface-border text-gray-400 hover:text-white"
+                  }`}
+                >
+                  <Layers className="w-5 h-5" />
+                  <span className="text-[11px] font-mono font-bold">OAuth2</span>
                 </button>
               </div>
 
@@ -545,6 +579,120 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
                       value={secretRef}
                       onChange={(e) => setSecretRef(e.target.value)}
                       placeholder="e.g. RIG_SCADA_TOKEN"
+                      className="tactile-convex rounded-lg px-2.5 py-2 text-xs font-mono text-brand-300 border border-surface-border outline-none bg-surface-base"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {authType === "basic" && (
+                <div className="tactile-concave p-4 rounded-xl border border-surface-border flex flex-col space-y-3">
+                  <div className="flex flex-col space-y-1.5">
+                    <label className="text-[10px] font-mono uppercase text-gray-400">
+                      Username *
+                    </label>
+                    <input
+                      type="text"
+                      value={authUsername}
+                      onChange={(e) => setAuthUsername(e.target.value)}
+                      placeholder="e.g. svc_telemetry"
+                      className="tactile-convex rounded-lg px-2.5 py-2 text-xs font-mono text-white border border-surface-border outline-none bg-surface-base"
+                    />
+                  </div>
+
+                  <div className="flex flex-col space-y-1.5">
+                    <label className="text-[10px] font-mono uppercase text-gray-400">
+                      Password (stored in .env, never in DB)
+                    </label>
+                    <input
+                      type="password"
+                      value={secretKey}
+                      onChange={(e) => setSecretKey(e.target.value)}
+                      placeholder="Enter Basic Auth password..."
+                      className="tactile-convex rounded-lg px-2.5 py-2 text-xs font-mono text-white border border-surface-border outline-none bg-surface-base"
+                    />
+                  </div>
+
+                  <div className="flex flex-col space-y-1.5">
+                    <label className="text-[10px] font-mono uppercase text-gray-400">
+                      Environment Secret Reference Name
+                    </label>
+                    <input
+                      type="text"
+                      value={secretRef}
+                      onChange={(e) => setSecretRef(e.target.value)}
+                      placeholder="e.g. JIRA_BASIC_PASSWORD"
+                      className="tactile-convex rounded-lg px-2.5 py-2 text-xs font-mono text-brand-300 border border-surface-border outline-none bg-surface-base"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {authType === "oauth2" && (
+                <div className="tactile-concave p-4 rounded-xl border border-surface-border flex flex-col space-y-3">
+                  <div className="flex flex-col space-y-1.5">
+                    <label className="text-[10px] font-mono uppercase text-gray-400">
+                      Token URL (Client Credentials) *
+                    </label>
+                    <input
+                      type="text"
+                      value={oauthTokenUrl}
+                      onChange={(e) => setOauthTokenUrl(e.target.value)}
+                      placeholder="https://auth.example.com/oauth/token"
+                      className="tactile-convex rounded-lg px-2.5 py-2 text-xs font-mono text-white border border-surface-border outline-none bg-surface-base"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="flex flex-col space-y-1.5">
+                      <label className="text-[10px] font-mono uppercase text-gray-400">
+                        Client ID *
+                      </label>
+                      <input
+                        type="text"
+                        value={oauthClientId}
+                        onChange={(e) => setOauthClientId(e.target.value)}
+                        placeholder="client_abc123"
+                        className="tactile-convex rounded-lg px-2.5 py-2 text-xs font-mono text-white border border-surface-border outline-none bg-surface-base"
+                      />
+                    </div>
+
+                    <div className="flex flex-col space-y-1.5">
+                      <label className="text-[10px] font-mono uppercase text-gray-400">
+                        Scope (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={oauthScope}
+                        onChange={(e) => setOauthScope(e.target.value)}
+                        placeholder="read:metrics write:alerts"
+                        className="tactile-convex rounded-lg px-2.5 py-2 text-xs font-mono text-white border border-surface-border outline-none bg-surface-base"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col space-y-1.5">
+                    <label className="text-[10px] font-mono uppercase text-gray-400">
+                      Client Secret (stored in .env, auto-refreshed)
+                    </label>
+                    <input
+                      type="password"
+                      value={secretKey}
+                      onChange={(e) => setSecretKey(e.target.value)}
+                      placeholder="Paste OAuth2 client_secret..."
+                      className="tactile-convex rounded-lg px-2.5 py-2 text-xs font-mono text-white border border-surface-border outline-none bg-surface-base"
+                    />
+                  </div>
+
+                  <div className="flex flex-col space-y-1.5">
+                    <label className="text-[10px] font-mono uppercase text-gray-400">
+                      Environment Secret Reference Name
+                    </label>
+                    <input
+                      type="text"
+                      value={secretRef}
+                      onChange={(e) => setSecretRef(e.target.value)}
+                      placeholder="e.g. ERP_OAUTH_CLIENT_SECRET"
                       className="tactile-convex rounded-lg px-2.5 py-2 text-xs font-mono text-brand-300 border border-surface-border outline-none bg-surface-base"
                     />
                   </div>

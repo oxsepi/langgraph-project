@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -20,6 +21,10 @@ from langgraph_project.application.exceptions import (
     ResourceNotActiveError,
     ResourceNotFoundError,
     UnsupportedAuthenticationError,
+)
+from langgraph_project.application.oauth2_token_manager import (
+    OAuth2TokenManager,
+    default_oauth2_token_manager,
 )
 from langgraph_project.application.secrets import EnvSecretProvider, SecretProvider
 from langgraph_project.connectors.config import APIConfig
@@ -184,11 +189,13 @@ class APIExecutionService:
         secret_provider: SecretProvider | None = None,
         manager_factory: Callable[[APIRegistry], APIManager] = APIManager,
         sleep_fn: Callable[[float], None] = time.sleep,
+        oauth2_token_manager: OAuth2TokenManager | None = None,
     ) -> None:
         self._session_context = session_context or _default_session_context
         self._secret_provider = secret_provider or EnvSecretProvider()
         self._manager_factory = manager_factory
         self._sleep_fn = sleep_fn
+        self._oauth2_token_manager = oauth2_token_manager or default_oauth2_token_manager
 
     def execute(
         self,
@@ -354,6 +361,7 @@ class APIExecutionService:
 
     def _build_api_config(self, plan: _ExecutionPlan) -> APIConfig:
         headers: dict[str, str] = {}
+        default_params: dict[str, str | int | float | bool] = {}
         api_key: SecretStr | None = None
         api_key_header = "Authorization"
 
@@ -369,17 +377,55 @@ class APIExecutionService:
                 )
             secret = self._secret_provider.get_secret(plan.secret_ref)
             if plan.auth_type == "api_key":
-                api_key_header = plan.auth_config.get("header_name", "X-API-Key")
-                api_key = secret
+                placement = str(plan.auth_config.get("placement") or "header").strip().lower()
+                if placement == "query":
+                    param_name = str(plan.auth_config.get("param_name") or "").strip() or "api_key"
+                    default_params[param_name] = secret.get_secret_value()
+                else:
+                    api_key_header = str(plan.auth_config.get("header_name") or "X-API-Key")
+                    api_key = secret
             else:
                 # Keep the credential wrapped in SecretStr even though the HTTP
                 # client will eventually materialize it into an Authorization header.
                 api_key_header = "Authorization"
                 api_key = SecretStr(f"Bearer {secret.get_secret_value()}")
-        elif plan.auth_type in {"basic", "oauth2"}:
-            raise UnsupportedAuthenticationError(
-                f"Authentication mode '{plan.auth_type}' is not supported by the current connector."
+        elif plan.auth_type == "basic":
+            if not plan.secret_ref:
+                raise AuthenticationConfigurationError(
+                    "auth_type='basic' requires secret_ref."
+                )
+            username = str(plan.auth_config.get("username") or "").strip()
+            if not username:
+                raise AuthenticationConfigurationError(
+                    "auth_type='basic' requires username in auth_config."
+                )
+            password = self._secret_provider.get_secret(plan.secret_ref).get_secret_value()
+            encoded = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+            api_key_header = "Authorization"
+            api_key = SecretStr(f"Basic {encoded}")
+        elif plan.auth_type == "oauth2":
+            if not plan.secret_ref:
+                raise AuthenticationConfigurationError(
+                    "auth_type='oauth2' requires secret_ref."
+                )
+            token_url = str(plan.auth_config.get("token_url") or "").strip()
+            client_id = str(plan.auth_config.get("client_id") or "").strip()
+            scope = plan.auth_config.get("scope")
+            if not token_url or not client_id:
+                raise AuthenticationConfigurationError(
+                    "auth_type='oauth2' requires token_url and client_id in auth_config."
+                )
+            client_secret = self._secret_provider.get_secret(plan.secret_ref)
+            token = self._oauth2_token_manager.get_token(
+                source_id=plan.source_id,
+                token_url=token_url,
+                client_id=client_id,
+                client_secret=client_secret,
+                scope=str(scope).strip() if scope else None,
+                timeout=min(plan.timeout, 15.0),
             )
+            api_key_header = "Authorization"
+            api_key = SecretStr(f"Bearer {token.get_secret_value()}")
         else:
             raise UnsupportedAuthenticationError("Unknown authentication mode.")
 
@@ -389,6 +435,7 @@ class APIExecutionService:
                 base_url=plan.base_url,
                 timeout=plan.timeout,
                 default_headers=headers,
+                default_params=default_params,
                 api_key=api_key,
                 api_key_header=api_key_header,
             )
@@ -452,9 +499,19 @@ class APIExecutionService:
             raise ParameterValidationError("Endpoint path contains an invalid placeholder.")
 
         query = {}
+        protected_auth_query_param = None
+        if (
+            plan.auth_type == "api_key"
+            and str(plan.auth_config.get("placement") or "header").strip().lower() == "query"
+        ):
+            protected_auth_query_param = str(plan.auth_config.get("param_name") or "").strip() or "api_key"
         for name, definition in definitions.items():
             if definition.location != "query" or name not in values:
                 continue
+            if protected_auth_query_param and name == protected_auth_query_param:
+                raise ParameterValidationError(
+                    f"Query parameter '{name}' conflicts with the configured authentication parameter."
+                )
             value = values[name]
             query[name] = (
                 json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -475,9 +532,12 @@ class APIExecutionService:
                     f"Header parameter '{name}' contains an invalid HTTP header name or value."
                 )
             protected_auth_header = None
-            if plan.auth_type == "bearer":
+            if plan.auth_type in {"bearer", "basic", "oauth2"}:
                 protected_auth_header = "Authorization"
-            elif plan.auth_type == "api_key":
+            elif (
+                plan.auth_type == "api_key"
+                and str(plan.auth_config.get("placement") or "header").strip().lower() != "query"
+            ):
                 protected_auth_header = plan.auth_config.get("header_name", "X-API-Key")
             if protected_auth_header and name.casefold() == protected_auth_header.casefold():
                 raise ParameterValidationError(
