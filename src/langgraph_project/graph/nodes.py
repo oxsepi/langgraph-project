@@ -132,9 +132,11 @@ def create_planner_node(
             })
             planner_prompt = (
                 "You are a task decomposition planner. "
-                "Break the user's request into independent, concrete sub-tasks if it asks for multiple distinct items, "
-                "entities, or queries. Return ONLY a JSON array of short strings (e.g. [\"Task 1\", \"Task 2\"]). "
-                "If the request is a single task, return a 1-element JSON array."
+                "Break the user's request into independent, concrete data-fetching sub-tasks ONLY if it asks for multiple distinct items, "
+                "entities, or API queries. NEVER create a separate sub-task for formatting, summarizing, or chart/visualization instructions "
+                "(such as 'show a bar chart', 'plot a graph', or 'format as a table') — those are handled automatically in the final synthesis. "
+                "Return ONLY a JSON array of short strings (e.g. [\"Task 1\", \"Task 2\"]). "
+                "If the request only needs one data query, return a 1-element JSON array."
             )
             try:
                 resp = model.invoke([

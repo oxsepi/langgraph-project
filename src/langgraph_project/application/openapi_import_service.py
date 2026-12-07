@@ -551,7 +551,17 @@ class OpenAPIImportService:
             raise OpenAPIImportError(f"Specification exceeds maximum allowed size ({max_bytes} bytes).")
 
         filename = Path(parsed_u.path).name or "remote_spec.json"
-        return OpenAPIImportService.parse_spec_bytes(raw_bytes, filename=filename)
+        parsed = OpenAPIImportService.parse_spec_bytes(raw_bytes, filename=filename)
+
+        # Resolve relative servers[0].url (e.g. "/api/v3" in Swagger Petstore) against the spec origin
+        origin = f"{parsed_u.scheme}://{parsed_u.netloc}".rstrip("/")
+        if not parsed.base_url:
+            parsed.base_url = origin
+        elif not parsed.base_url.startswith(("http://", "https://")):
+            rel_path = parsed.base_url if parsed.base_url.startswith("/") else f"/{parsed.base_url}"
+            parsed.base_url = f"{origin}{rel_path}".rstrip("/")
+
+        return parsed
 
     @staticmethod
     def parse_spec_bytes(raw_bytes: bytes, filename: str | None = None) -> ParsedOpenAPISpec:
