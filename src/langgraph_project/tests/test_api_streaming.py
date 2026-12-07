@@ -16,7 +16,9 @@ import pytest
 
 from langgraph_project.api.app import app
 from langgraph_project.api.routes.agent import (
+    _sse_chunk_to_ws_event,
     generate_agent_events,
+    router as agent_router,
     stream_agent_query,
 )
 from langgraph_project.api.schemas import AgentQueryRequest
@@ -248,3 +250,16 @@ def test_stream_agent_query_endpoint():
     assert "no-cache" in (response.headers.get("Cache-Control") or "")
     assert response.body_iterator is not None
     assert response.status_code == 200
+
+
+def test_websocket_stream_route_registered_and_event_converter():
+    """Verify /agent/ws/stream WebSocket route is mounted and SSE-to-WS event parsing works."""
+    ws_paths = [getattr(r, "path", "") for r in agent_router.routes]
+    assert "/agent/ws/stream" in ws_paths
+
+    assert _sse_chunk_to_ws_event(": keepalive\n\n") is None
+    assert _sse_chunk_to_ws_event("data: [DONE]\n\n") == {"event": "done"}
+    assert _sse_chunk_to_ws_event('data: {"event": "node_started", "node": "planner"}\n\n') == {
+        "event": "node_started",
+        "node": "planner",
+    }

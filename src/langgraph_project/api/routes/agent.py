@@ -8,8 +8,9 @@ import time
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import StreamingResponse
+import threading
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy.orm import Session
 
@@ -777,3 +778,156 @@ def stream_agent_query(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+def _sse_chunk_to_ws_event(chunk: str) -> dict[str, Any] | None:
+    """Convert an SSE data frame into a JSON-serializable dict for WebSocket transport."""
+    for raw_line in chunk.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(":"):
+            continue
+        if line.startswith("data:"):
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                return {"event": "done"}
+            try:
+                parsed = json.loads(data_str)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                return None
+    return None
+
+
+@router.websocket("/ws/stream")
+async def websocket_stream_agent_query(websocket: WebSocket) -> None:
+    """Stream real-time LangGraph agent execution events over WebSocket (zero HTTP proxy buffering)."""
+    await websocket.accept()
+    try:
+        raw_payload = await websocket.receive_json()
+        request = AgentQueryRequest.model_validate(raw_payload)
+    except WebSocketDisconnect:
+        return
+    except Exception as exc:
+        try:
+            await websocket.send_json({"event": "error", "message": f"Invalid request payload: {exc}"})
+            await websocket.close(code=1008)
+        except Exception:
+            pass
+        return
+
+    execution_service = get_execution_service()
+    chat_model = get_chat_model()
+
+    # Load workspace context in a short-lived DB session before starting the stream
+    try:
+        with session_scope() as session:
+            safety_rules = get_safety_rules(session)
+            tools = load_workspace_tools(
+                session=session,
+                workspace_id=request.workspace_id,
+                execution_service=execution_service,
+            )
+            ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
+            base_prompt = (
+                ws.system_prompt.strip()
+                if (ws and ws.system_prompt and ws.system_prompt.strip())
+                else DEFAULT_SYSTEM_PROMPT
+            )
+            effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+
+            recent_messages, older_summary = ConversationMemoryService.get_session_history(
+                session=session,
+                workspace_id=request.workspace_id,
+                session_id=request.session_id,
+                max_recent_turns=5,
+            )
+            if older_summary:
+                effective_system_prompt += (
+                    f"\n\nContext summary of earlier messages in this conversation:\n{older_summary}"
+                )
+
+            try:
+                mappings_by_operation = FieldMappingRepository(session).list_active_by_workspace_grouped(
+                    request.workspace_id
+                )
+            except Exception:
+                mappings_by_operation = {}
+    except Exception as exc:
+        try:
+            await websocket.send_json({"event": "error", "message": f"Failed to load workspace context: {exc}"})
+            await websocket.send_json({"event": "done"})
+            await websocket.close()
+        except Exception:
+            pass
+        return
+
+    graph = build_agent_graph(
+        model=chat_model,
+        tools=tools,
+        system_prompt=effective_system_prompt,
+        rules_by_metric=safety_rules,
+        mappings_by_operation=mappings_by_operation,
+        enable_llm_planner=True,
+    )
+
+    initial_state = {
+        "messages": list(recent_messages) + [HumanMessage(content=request.prompt)],
+        "workspace_id": request.workspace_id,
+    }
+
+    context_meta = {
+        "tools_count": len(tools),
+        "tool_names": [t.name for t in tools],
+        "memory_turns": len(recent_messages) // 2,
+        "has_summary": bool(older_summary),
+        "rules_count": sum(len(r) for r in safety_rules.values()),
+    }
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+    stop_event = threading.Event()
+
+    def produce() -> None:
+        try:
+            for chunk in generate_agent_events(
+                graph=graph,
+                initial_state=initial_state,
+                workspace_id=request.workspace_id,
+                session_id=request.session_id,
+                prompt=request.prompt,
+                context_meta=context_meta,
+            ):
+                if stop_event.is_set():
+                    break
+                ev = _sse_chunk_to_ws_event(chunk)
+                if ev is not None:
+                    loop.call_soon_threadsafe(queue.put_nowait, ev)
+        except Exception as exc:
+            loop.call_soon_threadsafe(queue.put_nowait, {"event": "error", "message": str(exc)})
+            loop.call_soon_threadsafe(queue.put_nowait, {"event": "done"})
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    worker = asyncio.create_task(asyncio.to_thread(produce))
+    try:
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            await websocket.send_json(item)
+            if item.get("event") == "done":
+                break
+    except WebSocketDisconnect:
+        stop_event.set()
+    except Exception:
+        stop_event.set()
+    finally:
+        stop_event.set()
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+        # Let worker finish cleanly without blocking disconnect teardown
+        if not worker.done():
+            worker.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)

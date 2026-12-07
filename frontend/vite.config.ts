@@ -10,6 +10,7 @@ export default defineConfig({
       "/api": {
         target: "http://127.0.0.1:8000",
         changeOrigin: true,
+        ws: true,
         configure: (proxy) => {
           proxy.on("proxyRes", (proxyRes, _req, res) => {
             const contentType = proxyRes.headers["content-type"];

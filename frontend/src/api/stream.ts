@@ -7,88 +7,102 @@ export interface StreamCallbacks {
 }
 
 /**
- * Execute real-time streaming query against FastAPI SSE endpoint (/api/agent/stream).
- * Uses fetch + ReadableStream reader to support POST with JSON payload.
+ * Execute real-time streaming query against FastAPI WebSocket endpoint (/api/agent/ws/stream).
+ * WebSocket frames bypass HTTP proxy / antivirus / browser SSE buffering so every LangGraph stage
+ * renders immediately as it executes.
  */
-export async function streamAgentQuery(
+export function streamAgentQuery(
   request: AgentQueryRequest,
   callbacks: StreamCallbacks,
   signal?: AbortSignal
 ): Promise<void> {
-  const response = await fetch("/api/agent/stream", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
-    body: JSON.stringify(request),
-    signal,
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => response.statusText);
-    const err = new Error(`Stream request failed (${response.status}): ${errorText}`);
-    callbacks.onError?.(err);
-    throw err;
-  }
-
-  if (!response.body) {
-    const err = new Error("ReadableStream not supported or response body is empty");
-    callbacks.onError?.(err);
-    throw err;
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || ""; // Retain incomplete line for next iteration
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith(":")) {
-          continue; // SSE comment or heartbeat line
-        }
-
-        if (trimmed.startsWith("data:")) {
-          const dataStr = trimmed.slice(5).trim();
-          if (dataStr === "[DONE]") {
-            callbacks.onFinish?.();
-            return;
-          }
-
-          try {
-            const parsedEvent = JSON.parse(dataStr) as AgentStreamEvent;
-            callbacks.onEvent(parsedEvent);
-            // Let the browser paint this stage before the next SSE line is applied.
-            await new Promise<void>((resolve) => {
-              requestAnimationFrame(() => resolve());
-            });
-          } catch (parseErr) {
-            console.warn("Failed to parse SSE data line:", dataStr, parseErr);
-          }
-        }
-      }
-    }
-
-    callbacks.onFinish?.();
-  } catch (err: unknown) {
+  return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
-      // Stream aborted deliberately by client
       callbacks.onFinish?.();
+      resolve();
       return;
     }
-    const errorObj = err instanceof Error ? err : new Error(String(err));
-    callbacks.onError?.(errorObj);
-    throw errorObj;
-  } finally {
-    reader.releaseLock();
-  }
+
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsUrl = `${protocol}//${window.location.host}/api/agent/ws/stream`;
+    const ws = new WebSocket(wsUrl);
+
+    let settled = false;
+    let receivedDone = false;
+
+    const cleanup = () => {
+      if (signal) {
+        signal.removeEventListener("abort", handleAbort);
+      }
+    };
+
+    const finishSuccess = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callbacks.onFinish?.();
+      resolve();
+    };
+
+    const finishError = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callbacks.onError?.(err);
+      reject(err);
+    };
+
+    const handleAbort = () => {
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        ws.close(1000, "Aborted by user");
+      }
+      finishSuccess();
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", handleAbort, { once: true });
+    }
+
+    ws.onopen = () => {
+      ws.send(JSON.stringify(request));
+    };
+
+    ws.onmessage = (evt: MessageEvent) => {
+      if (typeof evt.data !== "string") return;
+      try {
+        const parsed = JSON.parse(evt.data) as AgentStreamEvent | { event: "done" };
+        if (parsed.event === "done") {
+          receivedDone = true;
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.close(1000, "Completed");
+          }
+          finishSuccess();
+          return;
+        }
+        callbacks.onEvent(parsed as AgentStreamEvent);
+      } catch (parseErr) {
+        console.warn("Failed to parse WebSocket event:", evt.data, parseErr);
+      }
+    };
+
+    ws.onerror = () => {
+      if (signal?.aborted || receivedDone) return;
+      finishError(new Error("WebSocket connection error while streaming agent execution."));
+    };
+
+    ws.onclose = (closeEvent) => {
+      if (settled) return;
+      if (signal?.aborted || receivedDone || closeEvent.code === 1000) {
+        finishSuccess();
+      } else {
+        finishError(
+          new Error(
+            `WebSocket stream closed unexpectedly (code ${closeEvent.code}${
+              closeEvent.reason ? `: ${closeEvent.reason}` : ""
+            }).`
+          )
+        );
+      }
+    };
+  });
 }
