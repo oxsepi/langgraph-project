@@ -17,7 +17,14 @@ import {
   EndpointParameterItem,
   EndpointDiscoverPathsResponse,
 } from "../types/workspace";
-import { SafetyRule, AuditEventItem, AgentRunItem, MonitorStatusResponse } from "../types/rules";
+import {
+  SafetyRule,
+  AuditEventItem,
+  AgentRunItem,
+  MonitorStatusResponse,
+  MeasurementMetricSummary,
+  MeasurementPoint,
+} from "../types/rules";
 import { AgentQueryRequest, AgentQueryResponse } from "../types/agent";
 
 const BASE_URL = "/api";
@@ -360,6 +367,30 @@ export async function updateMonitorRule(
     }
   );
   return handleResponse<Record<string, unknown>>(res);
+}
+
+export async function fetchWorkspaceMeasurementMetrics(
+  workspaceId: string
+): Promise<MeasurementMetricSummary[]> {
+  const res = await fetch(`${BASE_URL}/workspaces/${workspaceId}/measurements/metrics`);
+  return handleResponse<MeasurementMetricSummary[]>(res);
+}
+
+export async function fetchWorkspaceMeasurements(
+  workspaceId: string,
+  options?: { metricKey?: string; entityKey?: string; hours?: number; limit?: number }
+): Promise<MeasurementPoint[]> {
+  const params = new URLSearchParams();
+  if (options?.metricKey) params.set("metric_key", options.metricKey);
+  if (options?.entityKey) params.set("entity_key", options.entityKey);
+  if (options?.hours !== undefined) params.set("hours", String(options.hours));
+  if (options?.limit !== undefined) params.set("limit", String(options.limit));
+  const qs = params.toString();
+  const url = qs
+    ? `${BASE_URL}/workspaces/${workspaceId}/measurements?${qs}`
+    : `${BASE_URL}/workspaces/${workspaceId}/measurements`;
+  const res = await fetch(url);
+  return handleResponse<MeasurementPoint[]>(res);
 }
 
 

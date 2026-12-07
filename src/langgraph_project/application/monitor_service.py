@@ -19,6 +19,7 @@ from langgraph_project.database.models.api_field_mapping import APIFieldMapping
 from langgraph_project.database.models.api_source import APISource
 from langgraph_project.database.models.audit_event import AuditEvent
 from langgraph_project.database.models.metric_definition import MetricDefinition
+from langgraph_project.database.repositories.measurement_repository import MeasurementRepository
 from langgraph_project.processing.guard_pipeline import DataGuardPipeline
 from langgraph_project.processing.rule_engine import RuleEvaluator
 
@@ -152,6 +153,29 @@ class RuleMonitorService:
             if guard_out.mapped_metrics
             else None
         )
+
+        # Persist time-series measurement into PostgreSQL measurements table
+        if observed_val is not None and exec_result.execution_id is not None:
+            try:
+                entity_key = endpoint.operation_key
+                if target_rules and target_rules[0].when_equals is not None:
+                    entity_key = str(target_rules[0].when_equals)
+                elif params:
+                    first_val = next(iter(params.values()), None)
+                    if first_val is not None:
+                        entity_key = str(first_val)
+                MeasurementRepository(session).record_measurement(
+                    workspace_id=source.workspace_id,
+                    entity_type=endpoint.operation_key,
+                    entity_key=entity_key,
+                    metric_definition_id=metric.id,
+                    api_execution_id=exec_result.execution_id,
+                    value=observed_val,
+                )
+                session.commit()
+            except Exception as exc:
+                logger.warning("Failed to persist measurement from monitor: %s", exc)
+                session.rollback()
 
         if guard_out.alerts:
             alert = guard_out.alerts[0]

@@ -1302,8 +1302,14 @@ from langgraph_project.api.routes.monitor import (  # noqa: E402
     router as monitor_router,
     update_monitor_rule,
 )
+from langgraph_project.api.routes.measurements import (  # noqa: E402
+    list_workspace_measurement_metrics,
+    list_workspace_measurements,
+    router as measurements_router,
+)
 
 router.include_router(endpoint_rules_router)
 router.include_router(monitor_router)
+router.include_router(measurements_router)
 
 

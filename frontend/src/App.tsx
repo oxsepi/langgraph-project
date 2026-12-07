@@ -12,6 +12,7 @@ import { FinalResponseCard } from "./components/operation/FinalResponseCard";
 import { AgentPersonaCard } from "./components/operation/AgentPersonaCard";
 import { APISourceCard } from "./components/registry/APISourceCard";
 import { AuditTable } from "./components/audit/AuditTable";
+import { MetricHistoryPanel } from "./components/audit/MetricHistoryPanel";
 import { useWorkspaceData } from "./hooks/useWorkspaceData";
 import {
   EndpointItem,
@@ -1225,6 +1226,9 @@ export default function App(): JSX.Element {
                     </div>
                   )}
                 </div>
+
+                {/* Historical Time-Series Measurements Chart */}
+                {selectedWorkspaceId && <MetricHistoryPanel workspaceId={selectedWorkspaceId} />}
 
                 {/* Audit & Runs Observability Table */}
                 <div>

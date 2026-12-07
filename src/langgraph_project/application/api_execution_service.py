@@ -157,6 +157,7 @@ class _ExecutionPlan:
     auth_config: dict[str, Any]
     secret_ref: str | None
     parameters: tuple[_ParameterSpec, ...]
+    operation_key: str = ""
     retry_config: dict[str, Any] = field(default_factory=dict)
 
 
@@ -281,7 +282,15 @@ class APIExecutionService:
                     # The request outcome must still be persisted if cleanup fails.
                     pass
 
-        return self._persist_connector_result(execution_id, api_result)
+        persisted = self._persist_connector_result(execution_id, api_result)
+        if persisted.status == "succeeded" and persisted.data is not None:
+            self._record_mapped_measurements(
+                plan=plan,
+                execution_id=execution_id,
+                data=persisted.data,
+                runtime_parameters=parameters or {},
+            )
+        return persisted
 
     def _load_plan(self, workspace_id: uuid.UUID, endpoint_id: uuid.UUID) -> _ExecutionPlan:
         with self._session_context() as session:
@@ -356,6 +365,7 @@ class APIExecutionService:
                 auth_config=auth_config,
                 secret_ref=secret_ref,
                 parameters=parameters,
+                operation_key=getattr(endpoint, "operation_key", "") or "",
                 retry_config=dict(getattr(version, "retry_config", None) or {}),
             )
 
@@ -696,6 +706,60 @@ class APIExecutionService:
                 checksum_sha256=hashlib.sha256(serialized.encode("utf-8")).hexdigest(),
             )
         )
+
+    def _record_mapped_measurements(
+        self,
+        *,
+        plan: _ExecutionPlan,
+        execution_id: uuid.UUID,
+        data: dict[str, Any] | list[Any],
+        runtime_parameters: Mapping[str, Any],
+    ) -> None:
+        """Best-effort persistence of mapped metrics into the measurements time-series table."""
+        try:
+            from langgraph_project.database.repositories.field_mapping_repository import (
+                FieldMappingRepository,
+            )
+            from langgraph_project.database.repositories.measurement_repository import (
+                MeasurementRepository,
+            )
+            from langgraph_project.processing.field_mapping import FieldMappingService
+
+            with self._session_context() as session:
+                if not hasattr(session, "execute") or not hasattr(session, "scalars"):
+                    return
+                pairs = FieldMappingRepository(session).list_active_by_endpoint_version(
+                    plan.endpoint_version_id
+                )
+                if not pairs:
+                    return
+
+                mapped_values = FieldMappingService.map_payload(data, pairs)
+                if not mapped_values:
+                    return
+
+                entity_type = plan.operation_key or plan.source_name
+                entity_key = entity_type
+                for _, v in sorted(runtime_parameters.items()):
+                    if v is not None and not isinstance(v, (dict, list)):
+                        entity_key = str(v)
+                        break
+
+                meas_repo = MeasurementRepository(session)
+                for mv in mapped_values:
+                    if mv.extracted_value is None:
+                        continue
+                    meas_repo.record_measurement(
+                        workspace_id=plan.workspace_id,
+                        entity_type=entity_type,
+                        entity_key=entity_key,
+                        metric_definition_id=mv.metric_id,
+                        api_execution_id=execution_id,
+                        value=mv.extracted_value,
+                    )
+        except Exception:
+            # Measurement persistence must never break API execution.
+            pass
 
     def _finish_unexpected_failure(self, execution_id: uuid.UUID) -> None:
         with self._session_context() as session:

@@ -76,3 +76,25 @@ export interface AgentRunItem {
   created_at: string;
 }
 
+export interface MeasurementMetricSummary {
+  metric_key: string;
+  metric_name: string;
+  unit?: string | null;
+  entity_type: string;
+  entity_key: string;
+  point_count: number;
+  latest_at: string;
+}
+
+export interface MeasurementPoint {
+  id: string;
+  observed_at: string;
+  value: number | string | boolean | unknown;
+  unit?: string | null;
+  metric_key: string;
+  metric_name: string;
+  entity_type: string;
+  entity_key: string;
+  quality: string;
+}
+
