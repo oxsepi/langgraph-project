@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Generator, Sequence
 from datetime import datetime, timezone, timedelta
 import json
+import re
 import time
 from typing import Any
 import uuid
@@ -27,7 +28,10 @@ from langgraph_project.api.schemas import (
     AgentQueryResponse,
     AgentStep,
 )
-from langgraph_project.application.agent_tools import load_workspace_tools
+from langgraph_project.application.agent_tools import (
+    build_propose_rule_tool,
+    load_workspace_tools,
+)
 from langgraph_project.application.api_execution_service import APIExecutionService
 from langgraph_project.application.conversation_service import ConversationMemoryService
 from langgraph_project.database.connection import session_scope
@@ -50,6 +54,13 @@ DEFAULT_SYSTEM_PROMPT = (
     "When answering questions, call the appropriate tools. You may call multiple distinct tools if needed."
 )
 
+NO_TOOLS_SYSTEM_PROMPT = (
+    "You are an autonomous engineering, operations, and telemetry AI assistant. "
+    "There are currently NO active API tools or endpoints mounted in this workspace. "
+    "Do NOT fabricate tool calls, do NOT output fake ```tool-call blocks, and do NOT invent live telemetry. "
+    "Politely inform the user that no API endpoints are enabled in the current workspace and ask them to register or enable an API source in the API Registry tab first."
+)
+
 CORE_AGENT_DIRECTIVES = (
     "\n\nCORE EXECUTION GUIDELINES:\n"
     "1. Multi-Item & Multi-Query Directive:\n"
@@ -64,14 +75,42 @@ CORE_AGENT_DIRECTIVES = (
     "3. Fresh telemetry:\n"
     "   - Do not answer coordinates, weather, prices, or other live values from conversation memory.\n"
     "   - Call the mounted tools in this turn, then report only what they return.\n"
-    "4. Optional Interactive Chart Output:\n"
-    "   - When the user asks for a chart/graph/visual comparison, OR when reporting 2 or more comparable numeric values or time-series points, "
-    "you may append a fenced ```chart-spec JSON block after your text summary:\n"
-    "   ```chart-spec\n"
-    "   {\"type\": \"bar\", \"title\": \"Short Title\", \"unit\": \"optional unit\", \"data\": [{\"label\": \"Item A\", \"value\": 12.5}, {\"label\": \"Item B\", \"value\": 34.0}]}\n"
-    "   ```\n"
-    "   Use type \"line\" or \"area\" for time-series and \"bar\" or \"pie\" for item comparisons. Output valid JSON only."
+    "4. Output Hygiene:\n"
+    "   - Do NOT output ```chart-spec blocks unless explicitly instructed in CHART OUTPUT DIRECTIVE below."
 )
+
+CHART_OUTPUT_DIRECTIVE = (
+    "\n\nCHART OUTPUT DIRECTIVE (USER EXPLICITLY REQUESTED A CHART):\n"
+    "- Append a fenced ```chart-spec JSON block after your text summary:\n"
+    "```chart-spec\n"
+    "{\"type\": \"bar\", \"title\": \"Short Title\", \"unit\": \"optional unit\", \"data\": [{\"label\": \"Item A\", \"value\": 12.5}, {\"label\": \"Item B\", \"value\": 34.0}]}\n"
+    "```\n"
+    "- Use type \"line\" or \"area\" for time-series and \"bar\" or \"pie\" for item comparisons. Output valid JSON only."
+)
+
+RULE_PROPOSAL_DIRECTIVE = (
+    "\n\nRULE PROPOSAL DIRECTIVE (USER REQUESTED A DETERMINISTIC MONITORING RULE):\n"
+    "- You have the `propose_monitoring_rule` tool mounted.\n"
+    "- First, call the relevant workspace API tool once with the user's entity/parameters (e.g. type='brent' or sessionId=47) to confirm the exact JSON response field.\n"
+    "- Then call `propose_monitoring_rule` with:\n"
+    "  * `name`: a specific, descriptive rule title mentioning the entity (e.g. 'Brent Oil $95 Alert', 'Session 47 Low ROP Alert').\n"
+    "  * `endpoint_operation_key`, `source_path`, `operator`, `threshold`, `severity`, `message`, `monitor_interval_seconds`.\n"
+    "  * `monitor_parameters`: MUST include the exact parameters required to poll that endpoint (e.g. {\"type\": \"brent\"} or {\"sessionId\": 47}).\n"
+    "- NEVER tell the user that you cannot set up real-time alerts — use `propose_monitoring_rule` so the Human Approval Card appears in the UI."
+)
+
+
+def _resolve_prompt_capabilities(request: AgentQueryRequest) -> tuple[str, bool, bool]:
+    """Detect explicit #chart / #rule tags or boolean flags and return cleaned prompt."""
+    raw = request.prompt
+    has_chart_tag = bool(re.search(r"(?i)(?:^|\s)#chart\b", raw))
+    has_rule_tag = bool(re.search(r"(?i)(?:^|\s)#rule\b", raw))
+
+    use_chart = bool(request.enable_chart or has_chart_tag)
+    use_rule = bool(request.enable_rule_proposal or has_rule_tag)
+
+    cleaned = re.sub(r"(?i)(?:^|\s)#(?:chart|rule)\b", "", raw).strip()
+    return (cleaned or raw.strip()), use_chart, use_rule
 
 
 def save_agent_run_and_audit(
@@ -272,8 +311,17 @@ def execute_agent_query(
         )
 
         ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
+        clean_prompt, use_chart, use_rule = _resolve_prompt_capabilities(request)
         base_prompt = (ws.system_prompt.strip() if (ws and ws.system_prompt and ws.system_prompt.strip()) else DEFAULT_SYSTEM_PROMPT)
-        effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+        if not tools:
+            effective_system_prompt = NO_TOOLS_SYSTEM_PROMPT
+        else:
+            effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+            if use_chart:
+                effective_system_prompt += CHART_OUTPUT_DIRECTIVE
+            if use_rule:
+                effective_system_prompt += RULE_PROPOSAL_DIRECTIVE
+                tools = list(tools) + [build_propose_rule_tool([t.name for t in tools])]
         active_chat_model = (
             build_chat_model(ws.llm_config)
             if (ws and isinstance(getattr(ws, "llm_config", None), dict) and ws.llm_config)
@@ -307,7 +355,7 @@ def execute_agent_query(
         )
 
         initial_state = {
-            "messages": list(recent_messages) + [HumanMessage(content=request.prompt)],
+            "messages": list(recent_messages) + [HumanMessage(content=clean_prompt)],
             "workspace_id": request.workspace_id,
         }
 
@@ -531,6 +579,7 @@ def generate_agent_events(
     start_time = time.perf_counter()
     collected_steps: list[dict[str, Any]] = []
     collected_alerts: list[dict[str, Any]] = []
+    collected_rule_proposals: list[dict[str, Any]] = []
     has_critical_violation = False
     last_ai_content = ""
     last_tools_results: list[dict[str, Any]] = []
@@ -617,6 +666,48 @@ def generate_agent_events(
                         _tool_result_from_message(msg)
                         for msg in _message_list(node_update.get("messages"))
                     ]
+                    for tr in last_tools_results:
+                        if (
+                            tr.get("tool_name") == "propose_monitoring_rule"
+                            and isinstance(tr.get("output"), dict)
+                            and isinstance(tr["output"].get("rule_proposal"), dict)
+                        ):
+                            prop = dict(tr["output"]["rule_proposal"])
+                            # Auto-inherit endpoint args from earlier tool calls in this turn if LLM left monitor_parameters empty
+                            if not prop.get("monitor_parameters"):
+                                target_op = prop.get("endpoint_operation_key")
+                                for st in reversed(collected_steps):
+                                    if (
+                                        st.get("step_type") == "tool_call"
+                                        and st.get("tool_name") == target_op
+                                        and isinstance(st.get("tool_args"), dict)
+                                        and st["tool_args"]
+                                    ):
+                                        prop["monitor_parameters"] = dict(st["tool_args"])
+                                        break
+                            dedup_key = (
+                                str(prop.get("endpoint_operation_key") or "").strip().lower(),
+                                str(prop.get("source_path") or "").strip(),
+                                str(prop.get("operator") or "").strip(),
+                                json.dumps(prop.get("threshold"), sort_keys=True),
+                                str(prop.get("severity") or "").strip().upper(),
+                                int(prop.get("monitor_interval_seconds") or 30),
+                                json.dumps(prop.get("monitor_parameters") or {}, sort_keys=True),
+                            )
+                            existing_keys = {
+                                (
+                                    str(p.get("endpoint_operation_key") or "").strip().lower(),
+                                    str(p.get("source_path") or "").strip(),
+                                    str(p.get("operator") or "").strip(),
+                                    json.dumps(p.get("threshold"), sort_keys=True),
+                                    str(p.get("severity") or "").strip().upper(),
+                                    int(p.get("monitor_interval_seconds") or 30),
+                                    json.dumps(p.get("monitor_parameters") or {}, sort_keys=True),
+                                )
+                                for p in collected_rule_proposals
+                            }
+                            if dedup_key not in existing_keys:
+                                collected_rule_proposals.append(prop)
                     for t_res in last_tools_results:
                         sse, step = _tool_result_sse(
                             t_res.get("tool_name"),
@@ -656,6 +747,20 @@ def generate_agent_events(
                         "rules_evaluated": meta.get("rules_count", 0),
                     }
                     yield f"data: {json.dumps(guard_payload, ensure_ascii=False)}\n\n"
+
+        # Guarantee any rule_proposal emitted by propose_monitoring_rule is attached
+        # to the final response so the Human Approval Card always renders.
+        if collected_rule_proposals and "```rule-proposal" not in last_ai_content:
+            blocks = [
+                f"```rule-proposal\n{json.dumps(p, ensure_ascii=False, indent=2)}\n```"
+                for p in collected_rule_proposals
+            ]
+            last_ai_content = (
+                (last_ai_content.strip() + "\n\n" + "\n\n".join(blocks)).strip()
+                if last_ai_content.strip()
+                else "\n\n".join(blocks)
+            )
+            yield f"data: {json.dumps({'event': 'ai_message', 'content': last_ai_content}, ensure_ascii=False)}\n\n"
 
         latency = (time.perf_counter() - start_time) * 1000.0
         save_agent_run_and_audit(
@@ -710,8 +815,17 @@ def stream_agent_query(
     )
 
     ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
+    clean_prompt, use_chart, use_rule = _resolve_prompt_capabilities(request)
     base_prompt = (ws.system_prompt.strip() if (ws and ws.system_prompt and ws.system_prompt.strip()) else DEFAULT_SYSTEM_PROMPT)
-    effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+    if not tools:
+        effective_system_prompt = NO_TOOLS_SYSTEM_PROMPT
+    else:
+        effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+        if use_chart:
+            effective_system_prompt += CHART_OUTPUT_DIRECTIVE
+        if use_rule:
+            effective_system_prompt += RULE_PROPOSAL_DIRECTIVE
+            tools = list(tools) + [build_propose_rule_tool([t.name for t in tools])]
     active_chat_model = (
         build_chat_model(ws.llm_config)
         if (ws and isinstance(getattr(ws, "llm_config", None), dict) and ws.llm_config)
@@ -745,7 +859,7 @@ def stream_agent_query(
     )
 
     initial_state = {
-        "messages": list(recent_messages) + [HumanMessage(content=request.prompt)],
+        "messages": list(recent_messages) + [HumanMessage(content=clean_prompt)],
         "workspace_id": request.workspace_id,
     }
 
@@ -883,12 +997,21 @@ async def websocket_stream_agent_query(websocket: WebSocket) -> None:
                 execution_service=execution_service,
             )
             ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
+            clean_prompt, use_chart, use_rule = _resolve_prompt_capabilities(request)
             base_prompt = (
                 ws.system_prompt.strip()
                 if (ws and ws.system_prompt and ws.system_prompt.strip())
                 else DEFAULT_SYSTEM_PROMPT
             )
-            effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+            if not tools:
+                effective_system_prompt = NO_TOOLS_SYSTEM_PROMPT
+            else:
+                effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+                if use_chart:
+                    effective_system_prompt += CHART_OUTPUT_DIRECTIVE
+                if use_rule:
+                    effective_system_prompt += RULE_PROPOSAL_DIRECTIVE
+                    tools = list(tools) + [build_propose_rule_tool([t.name for t in tools])]
             active_chat_model = (
                 build_chat_model(ws.llm_config)
                 if (ws and isinstance(getattr(ws, "llm_config", None), dict) and ws.llm_config)
@@ -931,7 +1054,7 @@ async def websocket_stream_agent_query(websocket: WebSocket) -> None:
     )
 
     initial_state = {
-        "messages": list(recent_messages) + [HumanMessage(content=request.prompt)],
+        "messages": list(recent_messages) + [HumanMessage(content=clean_prompt)],
         "workspace_id": request.workspace_id,
     }
 

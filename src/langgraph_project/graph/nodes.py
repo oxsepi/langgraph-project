@@ -132,11 +132,14 @@ def create_planner_node(
             })
             planner_prompt = (
                 "You are a task decomposition planner. "
-                "Break the user's request into independent, concrete data-fetching sub-tasks ONLY if it asks for multiple distinct items, "
-                "entities, or API queries. NEVER create a separate sub-task for formatting, summarizing, or chart/visualization instructions "
+                "Break the user's request into independent, concrete sub-tasks ONLY if it asks for multiple distinct items, "
+                "entities, API queries, or multiple distinct alert rules (e.g. two different thresholds or assets). "
+                "NEVER split a single monitoring rule's polling schedule and threshold condition into separate sub-tasks "
+                "(e.g. 'check BTC every 5 minutes and alert if it crosses 50500' is ONE single task, not two). "
+                "NEVER create a separate sub-task for formatting, summarizing, or chart/visualization instructions "
                 "(such as 'show a bar chart', 'plot a graph', or 'format as a table') — those are handled automatically in the final synthesis. "
                 "Return ONLY a JSON array of short strings (e.g. [\"Task 1\", \"Task 2\"]). "
-                "If the request only needs one data query, return a 1-element JSON array."
+                "If the request only needs one task, return a 1-element JSON array."
             )
             try:
                 resp = model.invoke([
@@ -273,14 +276,38 @@ def create_agent_node(
 
         effective_system = system_prompt.strip() if (system_prompt and system_prompt.strip()) else ""
         if current_task:
+            # Surface compact results from earlier sub-tasks in the SAME turn so dependent
+            # sub-tasks (e.g. coordinates -> weather) reuse them instead of re-calling the same tool.
+            last_human_idx = 0
+            for i in range(len(messages) - 1, -1, -1):
+                if isinstance(messages[i], HumanMessage):
+                    last_human_idx = i
+                    break
+            prior_snippets: list[str] = []
+            for m in messages[last_human_idx:task_msg_idx]:
+                if isinstance(m, ToolMessage):
+                    t_name = getattr(m, "name", None) or "tool"
+                    raw = str(m.content or "").strip()
+                    if raw:
+                        prior_snippets.append(f"- {t_name}: {raw[:400]}")
+            prior_context_block = (
+                "\nPRIOR SUB-TASK RESULTS IN THIS TURN (reuse these values; do NOT re-call tools already executed above):\n"
+                + "\n".join(prior_snippets)
+                if prior_snippets
+                else ""
+            )
+
             task_directive = (
                 f"ACTIVE PLAN-AND-SOLVE SUB-TASK{task_label}: {current_task}\n"
                 "Focus ONLY on completing this specific sub-task right now. "
+                "Do NOT invoke any tool unrelated to this sub-task."
+                + prior_context_block
+                + "\n"
                 + (
                     "You have received tool output for this sub-task. If another tool is needed for THIS sub-task, call it; "
                     "otherwise reply briefly with the observed result so the planner can advance to the next sub-task."
                     if has_tool_results
-                    else "Call the required tool(s) for THIS sub-task now. Do not answer from memory or earlier sub-tasks."
+                    else "Call ONLY the required tool(s) for THIS sub-task now. Do not answer from old conversation memory."
                 )
             )
             effective_system = f"{effective_system}\n\n{task_directive}".strip()
@@ -396,27 +423,33 @@ def create_synthesizer_node(
 
         messages = _drop_dangling_tool_call_messages(messages)
 
+        # Scope synthesis strictly to the current user turn so older conversation
+        # memory never leaks unrelated items into the current turn's response.
+        last_human_idx = -1
+        for i in range(len(messages) - 1, -1, -1):
+            if isinstance(messages[i], HumanMessage):
+                last_human_idx = i
+                break
+        current_turn_messages = messages[last_human_idx:] if last_human_idx >= 0 else messages
+
         synthesis_directive = (
             "You are an operational intelligence synthesizer. "
             "All required tool invocations and telemetry for this mission have finished executing.\n\n"
             "SYNTHESIS GUIDELINES:\n"
-            "1. Multi-Item Coverage: Synthesize and explicitly present the collected findings for EVERY requested item and entity. "
-            "Never drop earlier tool results; synthesize all gathered telemetry into one complete response.\n"
-            "2. Structured Presentation: Format your response clearly using bullet points, bold key values, or markdown tables.\n"
-            "3. Factuality: Accurately report observed values from the tool results. If any tool returned a restriction or error, explain it clearly.\n"
-            "4. Safety Violations: If any safety alerts or critical violations are present, highlight them prominently.\n"
-            "5. Visual Chart Block: When the user asks for a chart or when comparing 2+ numeric values/time-series points, "
-            "append a valid ```chart-spec JSON block (e.g. {\"type\":\"bar\",\"title\":\"Comparison\",\"unit\":\"USD\",\"data\":[{\"label\":\"A\",\"value\":10},{\"label\":\"B\",\"value\":25}]})."
+            "1. Current-Turn Coverage: Answer ONLY the user's latest request using the tool results from this turn. "
+            "Do NOT repeat or summarize unrelated data from earlier conversation turns.\n"
+            "2. Multi-Item Coverage: If the user requested multiple items in this turn, explicitly report every one.\n"
+            "3. Structured Presentation: Format your response clearly using bullet points, bold key values, or markdown tables.\n"
+            "4. Factuality: Accurately report observed values from the tool results. If any tool returned a restriction or error, explain it clearly.\n"
+            "5. Safety Violations: If any safety alerts or critical violations are present, highlight them prominently.\n"
+            "6. No Unsolicited Charts: Do NOT output a ```chart-spec block unless explicitly instructed in the system directives above."
         )
         if system_prompt and system_prompt.strip():
             full_directive = f"{system_prompt.strip()}\n\n{synthesis_directive}"
         else:
             full_directive = synthesis_directive
 
-        if messages and isinstance(messages[0], SystemMessage):
-            synthesis_messages = [SystemMessage(content=full_directive)] + messages[1:]
-        else:
-            synthesis_messages = [SystemMessage(content=full_directive)] + messages
+        synthesis_messages = [SystemMessage(content=full_directive)] + current_turn_messages
 
         # Ensure the conversation ends on a user turn so OpenAI-compatible local models
         # (such as Qwen in LM Studio) do not return an empty completion after an assistant turn.
@@ -424,13 +457,60 @@ def create_synthesizer_node(
             synthesis_messages.append(
                 HumanMessage(
                     content=(
-                        "Provide the final consolidated response now, explicitly listing the result "
-                        "for every requested item from the tool outputs above."
+                        "Provide the final consolidated response for the user's latest request above."
                     )
                 )
             )
 
         response = model.invoke(synthesis_messages)
+
+        # Deterministically append any rule_proposal returned by propose_monitoring_rule
+        # in this turn so the Human-in-the-Loop approval card always renders reliably.
+        prior_tool_args_by_name: dict[str, dict[str, Any]] = {}
+        for m in current_turn_messages:
+            if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+                for tc in m.tool_calls:
+                    t_name = tc.get("name")
+                    t_args = tc.get("args")
+                    if t_name and t_name != "propose_monitoring_rule" and isinstance(t_args, dict) and t_args:
+                        prior_tool_args_by_name[str(t_name)] = dict(t_args)
+
+        proposals: list[dict[str, Any]] = []
+        seen_proposal_keys: set[tuple[Any, ...]] = set()
+        for m in current_turn_messages:
+            if isinstance(m, ToolMessage) and getattr(m, "name", None) == "propose_monitoring_rule":
+                try:
+                    parsed = json.loads(m.content) if isinstance(m.content, str) else m.content
+                    if isinstance(parsed, dict) and isinstance(parsed.get("rule_proposal"), dict):
+                        prop = dict(parsed["rule_proposal"])
+                        if not prop.get("monitor_parameters"):
+                            op_key = str(prop.get("endpoint_operation_key") or "")
+                            if op_key in prior_tool_args_by_name:
+                                prop["monitor_parameters"] = dict(prior_tool_args_by_name[op_key])
+                        dedup_key = (
+                            str(prop.get("endpoint_operation_key") or "").strip().lower(),
+                            str(prop.get("source_path") or "").strip(),
+                            str(prop.get("operator") or "").strip(),
+                            json.dumps(prop.get("threshold"), sort_keys=True),
+                            str(prop.get("severity") or "").strip().upper(),
+                            int(prop.get("monitor_interval_seconds") or 30),
+                            json.dumps(prop.get("monitor_parameters") or {}, sort_keys=True),
+                        )
+                        if dedup_key not in seen_proposal_keys:
+                            seen_proposal_keys.add(dedup_key)
+                            proposals.append(prop)
+                except Exception:
+                    pass
+
+        if proposals:
+            text = str(getattr(response, "content", "") or "")
+            if "```rule-proposal" not in text:
+                blocks = [
+                    f"```rule-proposal\n{json.dumps(p, ensure_ascii=False, indent=2)}\n```"
+                    for p in proposals
+                ]
+                merged = (text.strip() + "\n\n" + "\n\n".join(blocks)).strip()
+                response = AIMessage(content=merged)
 
         updated_plan = [
             {**item, "status": "completed"}

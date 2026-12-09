@@ -37,6 +37,8 @@ class AgentQueryRequest(BaseModel):
     prompt: str = Field(..., min_length=1, description="Natural language query or instruction")
     workspace_id: uuid.UUID = Field(..., description="Target workspace ID for data scoping")
     session_id: uuid.UUID | None = Field(default=None, description="Optional conversational session/thread ID")
+    enable_chart: bool = Field(default=False, description="Explicitly request interactive chart output")
+    enable_rule_proposal: bool = Field(default=False, description="Explicitly enable deterministic monitoring rule proposal tool")
 
 
 class AgentQueryResponse(BaseModel):

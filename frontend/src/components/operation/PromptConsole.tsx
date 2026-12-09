@@ -1,5 +1,5 @@
 import React from "react";
-import { Play, Square, Terminal, RotateCcw } from "lucide-react";
+import { Play, Square, Terminal, RotateCcw, BarChart3, ShieldAlert } from "lucide-react";
 
 interface PromptConsoleProps {
   prompt: string;
@@ -10,6 +10,10 @@ interface PromptConsoleProps {
   disabled: boolean;
   sessionId?: string;
   onResetSession?: () => void;
+  enableChart?: boolean;
+  onToggleChart?: () => void;
+  enableRuleProposal?: boolean;
+  onToggleRuleProposal?: () => void;
 }
 
 export const PromptConsole: React.FC<PromptConsoleProps> = ({
@@ -21,6 +25,10 @@ export const PromptConsole: React.FC<PromptConsoleProps> = ({
   disabled,
   sessionId,
   onResetSession,
+  enableChart = false,
+  onToggleChart,
+  enableRuleProposal = false,
+  onToggleRuleProposal,
 }) => {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -85,8 +93,43 @@ export const PromptConsole: React.FC<PromptConsoleProps> = ({
         />
       </div>
 
-      {/* Action Button */}
-      <div className="flex items-center justify-end pt-1">
+      {/* Capability Toggles & Action Button */}
+      <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+        <div className="flex items-center space-x-2">
+          {onToggleChart && (
+            <button
+              type="button"
+              onClick={onToggleChart}
+              disabled={isStreaming}
+              title="Explicitly request an interactive chart in the response (or type #chart)"
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-[11px] font-mono border transition-all cursor-pointer disabled:opacity-40 ${
+                enableChart
+                  ? "bg-brand-500/20 text-brand-300 border-brand-500/50 font-bold"
+                  : "tactile-btn text-gray-400 hover:text-white border-surface-border"
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>#chart</span>
+            </button>
+          )}
+          {onToggleRuleProposal && (
+            <button
+              type="button"
+              onClick={onToggleRuleProposal}
+              disabled={isStreaming}
+              title="Enable deterministic monitoring rule proposal with human approval card (or type #rule)"
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-[11px] font-mono border transition-all cursor-pointer disabled:opacity-40 ${
+                enableRuleProposal
+                  ? "bg-amber-500/20 text-amber-300 border-amber-500/50 font-bold"
+                  : "tactile-btn text-gray-400 hover:text-white border-surface-border"
+              }`}
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>#rule</span>
+            </button>
+          )}
+        </div>
+
         <div>
           {isStreaming ? (
             <button
