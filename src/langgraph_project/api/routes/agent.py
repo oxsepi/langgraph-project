@@ -685,7 +685,29 @@ def generate_agent_events(
                                     ):
                                         prop["monitor_parameters"] = dict(st["tool_args"])
                                         break
-                            collected_rule_proposals.append(prop)
+                            dedup_key = (
+                                str(prop.get("endpoint_operation_key") or "").strip().lower(),
+                                str(prop.get("source_path") or "").strip(),
+                                str(prop.get("operator") or "").strip(),
+                                json.dumps(prop.get("threshold"), sort_keys=True),
+                                str(prop.get("severity") or "").strip().upper(),
+                                int(prop.get("monitor_interval_seconds") or 30),
+                                json.dumps(prop.get("monitor_parameters") or {}, sort_keys=True),
+                            )
+                            existing_keys = {
+                                (
+                                    str(p.get("endpoint_operation_key") or "").strip().lower(),
+                                    str(p.get("source_path") or "").strip(),
+                                    str(p.get("operator") or "").strip(),
+                                    json.dumps(p.get("threshold"), sort_keys=True),
+                                    str(p.get("severity") or "").strip().upper(),
+                                    int(p.get("monitor_interval_seconds") or 30),
+                                    json.dumps(p.get("monitor_parameters") or {}, sort_keys=True),
+                                )
+                                for p in collected_rule_proposals
+                            }
+                            if dedup_key not in existing_keys:
+                                collected_rule_proposals.append(prop)
                     for t_res in last_tools_results:
                         sse, step = _tool_result_sse(
                             t_res.get("tool_name"),

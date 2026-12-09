@@ -132,11 +132,14 @@ def create_planner_node(
             })
             planner_prompt = (
                 "You are a task decomposition planner. "
-                "Break the user's request into independent, concrete data-fetching sub-tasks ONLY if it asks for multiple distinct items, "
-                "entities, or API queries. NEVER create a separate sub-task for formatting, summarizing, or chart/visualization instructions "
+                "Break the user's request into independent, concrete sub-tasks ONLY if it asks for multiple distinct items, "
+                "entities, API queries, or multiple distinct alert rules (e.g. two different thresholds or assets). "
+                "NEVER split a single monitoring rule's polling schedule and threshold condition into separate sub-tasks "
+                "(e.g. 'check BTC every 5 minutes and alert if it crosses 50500' is ONE single task, not two). "
+                "NEVER create a separate sub-task for formatting, summarizing, or chart/visualization instructions "
                 "(such as 'show a bar chart', 'plot a graph', or 'format as a table') — those are handled automatically in the final synthesis. "
                 "Return ONLY a JSON array of short strings (e.g. [\"Task 1\", \"Task 2\"]). "
-                "If the request only needs one data query, return a 1-element JSON array."
+                "If the request only needs one task, return a 1-element JSON array."
             )
             try:
                 resp = model.invoke([
@@ -473,6 +476,7 @@ def create_synthesizer_node(
                         prior_tool_args_by_name[str(t_name)] = dict(t_args)
 
         proposals: list[dict[str, Any]] = []
+        seen_proposal_keys: set[tuple[Any, ...]] = set()
         for m in current_turn_messages:
             if isinstance(m, ToolMessage) and getattr(m, "name", None) == "propose_monitoring_rule":
                 try:
@@ -483,7 +487,18 @@ def create_synthesizer_node(
                             op_key = str(prop.get("endpoint_operation_key") or "")
                             if op_key in prior_tool_args_by_name:
                                 prop["monitor_parameters"] = dict(prior_tool_args_by_name[op_key])
-                        proposals.append(prop)
+                        dedup_key = (
+                            str(prop.get("endpoint_operation_key") or "").strip().lower(),
+                            str(prop.get("source_path") or "").strip(),
+                            str(prop.get("operator") or "").strip(),
+                            json.dumps(prop.get("threshold"), sort_keys=True),
+                            str(prop.get("severity") or "").strip().upper(),
+                            int(prop.get("monitor_interval_seconds") or 30),
+                            json.dumps(prop.get("monitor_parameters") or {}, sort_keys=True),
+                        )
+                        if dedup_key not in seen_proposal_keys:
+                            seen_proposal_keys.add(dedup_key)
+                            proposals.append(prop)
                 except Exception:
                     pass
 
