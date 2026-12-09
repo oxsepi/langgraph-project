@@ -10,7 +10,6 @@ import {
   Layers,
   AlertCircle,
   Loader2,
-  Sparkles,
 } from "lucide-react";
 import { CreateAPISourcePayload } from "../../types/workspace";
 
@@ -69,91 +68,6 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   if (!isOpen) return null;
-
-  const loadPreset = (type: "openweather" | "rig_telemetry" | "open_meteo" | "api_ninjas") => {
-    if (type === "api_ninjas") {
-      setSourceName("API Ninjas Financial");
-      setBaseUrl("https://api.api-ninjas.com");
-      setVersion("v1");
-      setDescription("High performance financial market and stock quote API.");
-      setAuthType("api_key");
-      setPlacement("header");
-      setHeaderName("X-Api-Key");
-      setSecretRef("NINJAS_API_KEY");
-      setSecretKey("habVGzyppTqcOCUjDkCUrGhhQxRvGb4grW4wl49O");
-      setOperationKey("get_current_stock_price");
-      setEndpointName("Stock Price Real-time Telemetry");
-      setHttpMethod("GET");
-      setEndpointPath("/v1/stockprice");
-      setEndpointDesc("Fetch live stock price and trading volume for a ticker symbol (e.g. AAPL, TSLA).");
-      setParam1Name("ticker");
-      setParam1Type("string");
-      setParam1Required(true);
-      setEnableRule(false);
-    } else if (type === "openweather") {
-      setSourceName("OpenWeatherMap Live API");
-      setBaseUrl("https://api.openweathermap.org");
-      setVersion("v2.5");
-      setDescription("Global commercial meteorological service delivering current temperature and forecasts.");
-      setAuthType("api_key");
-      setPlacement("query");
-      setParamName("appid");
-      setHeaderName("X-API-Key");
-      setSecretRef("OPENWEATHER_API_KEY");
-      setSecretKey("demo_openweather_key_token_123");
-      setOperationKey("get_openweathermap_current");
-      setEndpointName("OpenWeather Current City Conditions");
-      setHttpMethod("GET");
-      setEndpointPath("/data/2.5/weather");
-      setEndpointDesc("Fetch live weather conditions and temperature for a target city using OpenWeatherMap.");
-      setParam1Name("q");
-      setParam1Type("string");
-      setParam1Required(true);
-      setEnableRule(true);
-      setRuleMetricKey("temp");
-      setRuleOperator(">");
-      setRuleThreshold("50");
-      setRuleSeverity("WARNING");
-      setRuleMessage("Ambient temperature exceeded extreme 50 C heat threshold.");
-    } else if (type === "rig_telemetry") {
-      setSourceName("Industrial Rig SCADA Hub");
-      setBaseUrl("https://scada.drilling.internal");
-      setVersion("v1");
-      setDescription("High-frequency telemetry stream from drilling borehole sensor arrays.");
-      setAuthType("bearer");
-      setSecretRef("RIG_SCADA_TOKEN");
-      setSecretKey("rig_bearer_token_xyz987");
-      setOperationKey("read_downhole_telemetry");
-      setEndpointName("Downhole Pressure & Temperature Stream");
-      setHttpMethod("GET");
-      setEndpointPath("/v1/telemetry/downhole");
-      setEndpointDesc("Retrieve downhole sensor readings including hydraulic pressure, temperature, and RPM.");
-      setParam1Name("sensor_id");
-      setParam1Type("string");
-      setParam1Required(true);
-      setEnableRule(true);
-      setRuleMetricKey("pressure_psi");
-      setRuleOperator(">");
-      setRuleThreshold("4000");
-      setRuleSeverity("CRITICAL");
-      setRuleMessage("Hydraulic downhole pressure exceeded critical 4000 PSI threshold!");
-    } else {
-      setSourceName("Open-Meteo Public Weather");
-      setBaseUrl("https://api.open-meteo.com");
-      setVersion("v1");
-      setDescription("Free and open-source weather forecasting API requiring zero authentication keys.");
-      setAuthType("none");
-      setOperationKey("fetch_openmeteo_forecast");
-      setEndpointName("Open-Meteo Hourly Forecast");
-      setHttpMethod("GET");
-      setEndpointPath("/v1/forecast");
-      setEndpointDesc("Retrieve temperature and windspeed forecasts for latitude and longitude.");
-      setParam1Name("latitude");
-      setParam1Type("number");
-      setParam1Required(true);
-      setEnableRule(false);
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -255,42 +169,6 @@ export const RegisterSourceModal: React.FC<RegisterSourceModalProps> = ({
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
-
-        {/* Quick Presets Bar */}
-        <div className="flex items-center space-x-2 bg-surface-base/80 p-2.5 rounded-xl border border-surface-border">
-          <Sparkles className="w-4 h-4 text-brand-400 shrink-0 ml-1" />
-          <span className="text-[11px] font-mono text-gray-400 shrink-0">Quick Presets:</span>
-          <div className="flex items-center space-x-1.5 overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => loadPreset("api_ninjas")}
-              className="text-[10px] font-mono px-2 py-1 rounded bg-brand-500/20 hover:bg-brand-500/30 text-brand-300 border border-brand-500/40 cursor-pointer transition-colors font-bold"
-            >
-              API Ninjas (Stock)
-            </button>
-            <button
-              type="button"
-              onClick={() => loadPreset("openweather")}
-              className="text-[10px] font-mono px-2 py-1 rounded bg-surface-subtle hover:bg-surface-border text-gray-300 border border-surface-border cursor-pointer transition-colors"
-            >
-              OpenWeather (Key)
-            </button>
-            <button
-              type="button"
-              onClick={() => loadPreset("rig_telemetry")}
-              className="text-[10px] font-mono px-2 py-1 rounded bg-surface-subtle hover:bg-surface-border text-gray-300 border border-surface-border cursor-pointer transition-colors"
-            >
-              Industrial Rig (Bearer)
-            </button>
-            <button
-              type="button"
-              onClick={() => loadPreset("open_meteo")}
-              className="text-[10px] font-mono px-2 py-1 rounded bg-surface-subtle hover:bg-surface-border text-gray-300 border border-surface-border cursor-pointer transition-colors"
-            >
-              Open-Meteo (Public)
-            </button>
-          </div>
         </div>
 
         {/* Tab Selector */}

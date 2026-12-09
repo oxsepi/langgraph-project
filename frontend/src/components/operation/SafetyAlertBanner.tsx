@@ -1,5 +1,5 @@
 import React from "react";
-import { AlertTriangle, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { AlertTriangle, ShieldAlert, X } from "lucide-react";
 import { SafetyAlert } from "../../types/rules";
 
 interface SafetyAlertBannerProps {
@@ -14,15 +14,7 @@ export const SafetyAlertBanner: React.FC<SafetyAlertBannerProps> = ({
   onDismiss,
 }) => {
   if (alerts.length === 0 && !hasCriticalViolation) {
-    return (
-      <div className="tactile-convex-sm px-4 py-2.5 rounded-lg border border-surface-border flex items-center justify-between text-xs font-mono text-gray-400">
-        <div className="flex items-center space-x-2">
-          <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          <span>Data Governance Status: <strong className="text-emerald-400 font-semibold">ALL POLICIES NOMINAL</strong></span>
-        </div>
-        <span className="text-[11px] text-gray-500">Autonomous Data Guard Active</span>
-      </div>
-    );
+    return null;
   }
 
   const isCritical = hasCriticalViolation || alerts.some((a) => a.severity === "CRITICAL");

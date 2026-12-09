@@ -1,5 +1,5 @@
 import React from "react";
-import { Play, Square, Sparkles, Terminal, RotateCcw } from "lucide-react";
+import { Play, Square, Terminal, RotateCcw } from "lucide-react";
 
 interface PromptConsoleProps {
   prompt: string;
@@ -11,29 +11,6 @@ interface PromptConsoleProps {
   sessionId?: string;
   onResetSession?: () => void;
 }
-
-const PRESETS = [
-  {
-    title: "Live Weather (Ilam)",
-    prompt: "Find coordinates of Ilam and fetch its live weather.",
-    badge: "Live API",
-  },
-  {
-    title: "Crypto Price (ETH)",
-    prompt: "What is the current ETH price?",
-    badge: "Smart Symbol",
-  },
-  {
-    title: "Multi-Step Cities",
-    prompt: "Find Ilam, give me its live weather, and then find cities around it.",
-    badge: "Multi-Hop",
-  },
-  {
-    title: "Safety Guard Test",
-    prompt: "Simulate downhole rig sensor reading with hydraulic pressure at 4200 PSI.",
-    badge: "Critical Alert",
-  },
-];
 
 export const PromptConsole: React.FC<PromptConsoleProps> = ({
   prompt,
@@ -108,30 +85,8 @@ export const PromptConsole: React.FC<PromptConsoleProps> = ({
         />
       </div>
 
-      {/* Preset Pills & Action Buttons */}
-      <div className="flex items-center justify-between pt-1">
-        {/* Preset Queries */}
-        <div className="flex items-center space-x-2">
-          <span className="text-[11px] font-mono text-gray-500 flex items-center space-x-1">
-            <Sparkles className="w-3 h-3 text-amber-400/80" />
-            <span>Presets:</span>
-          </span>
-          <div className="flex items-center space-x-2">
-            {PRESETS.map((p, idx) => (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => onChangePrompt(p.prompt)}
-                disabled={isStreaming}
-                className="tactile-btn px-2.5 py-1 rounded-md text-[11px] font-mono text-gray-400 hover:text-white border border-surface-border transition-all cursor-pointer disabled:opacity-40"
-              >
-                <span>{p.title}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Primary Action Button */}
+      {/* Action Button */}
+      <div className="flex items-center justify-end pt-1">
         <div>
           {isStreaming ? (
             <button

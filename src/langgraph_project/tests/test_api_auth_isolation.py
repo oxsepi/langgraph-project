@@ -316,3 +316,49 @@ def test_monitor_status_isolates_alerts_by_workspace() -> None:
     assert cleared == 1
     assert [a["id"] for a in svc.get_status(workspace_id=ws_b)["recent_alerts"]] == ["b1"]
 
+
+def test_admin_users_routes_require_platform_admin() -> None:
+    regular_user = User(
+        id=uuid.uuid4(),
+        email="regular@example.com",
+        full_name="Regular User",
+        password_hash=hash_password("secret123"),
+        is_active=True,
+        is_platform_admin=False,
+    )
+    mock_session = MagicMock()
+    app.dependency_overrides[get_db_session] = lambda: mock_session
+    app.dependency_overrides[get_current_user] = lambda: regular_user
+    try:
+        assert _asgi_request("GET", "/api/admin/users").status_code == 403
+        assert _asgi_request("DELETE", f"/api/admin/users/{uuid.uuid4()}").status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_admin_cannot_delete_or_demote_self() -> None:
+    admin = User(
+        id=uuid.uuid4(),
+        email="admin@platform.local",
+        full_name="Platform Admin",
+        password_hash=hash_password("admin123"),
+        is_active=True,
+        is_platform_admin=True,
+    )
+    mock_session = MagicMock()
+    mock_session.scalars.return_value.first.return_value = admin
+    app.dependency_overrides[get_db_session] = lambda: mock_session
+    app.dependency_overrides[get_current_user] = lambda: admin
+    try:
+        assert _asgi_request("DELETE", f"/api/admin/users/{admin.id}").status_code == 400
+        assert (
+            _asgi_request(
+                "PATCH",
+                f"/api/admin/users/{admin.id}",
+                json={"is_platform_admin": False},
+            ).status_code
+            == 400
+        )
+    finally:
+        app.dependency_overrides.clear()
+

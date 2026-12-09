@@ -1,5 +1,5 @@
 import React from "react";
-import { Cpu, Database, Server, RefreshCw, Layers, Plus, LogOut, User } from "lucide-react";
+import { Cpu, Database, Server, RefreshCw, Layers, Plus, LogOut, User, Users } from "lucide-react";
 import { HealthStatus, WorkspaceItem } from "../../types/workspace";
 import { AuthUser } from "../../api/authStorage";
 
@@ -9,6 +9,7 @@ interface HeaderProps {
   selectedWorkspaceId: string;
   onSelectWorkspace: (id: string) => void;
   onOpenCreateWorkspace: () => void;
+  onOpenUsersAdmin: () => void;
   onRefreshHealth: () => void;
   isRefreshingHealth: boolean;
   currentUser: AuthUser;
@@ -21,6 +22,7 @@ export const Header: React.FC<HeaderProps> = ({
   selectedWorkspaceId,
   onSelectWorkspace,
   onOpenCreateWorkspace,
+  onOpenUsersAdmin,
   onRefreshHealth,
   isRefreshingHealth,
   currentUser,
@@ -141,6 +143,19 @@ export const Header: React.FC<HeaderProps> = ({
         >
           <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingHealth ? "animate-spin text-brand-400" : ""}`} />
         </button>
+
+        {/* Admin Users Management Button */}
+        {currentUser.is_platform_admin && (
+          <button
+            type="button"
+            onClick={onOpenUsersAdmin}
+            title="Manage platform users & admins"
+            className="tactile-btn px-2.5 py-1.5 rounded-lg border border-brand-500/30 text-brand-300 hover:text-white flex items-center space-x-1.5 cursor-pointer transition-all"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Users</span>
+          </button>
+        )}
 
         {/* User Badge & Logout */}
         <div

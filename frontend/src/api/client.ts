@@ -118,6 +118,55 @@ export async function createWorkspace(payload: {
   return handleResponse<WorkspaceItem>(res);
 }
 
+export interface AdminUserItem {
+  id: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  is_platform_admin: boolean;
+  workspaces_count: number;
+  created_at: string;
+}
+
+export async function fetchAdminUsers(): Promise<AdminUserItem[]> {
+  const res = await apiFetch(`${BASE_URL}/admin/users`);
+  return handleResponse<AdminUserItem[]>(res);
+}
+
+export async function createAdminUser(payload: {
+  email: string;
+  password: string;
+  full_name: string;
+  is_platform_admin: boolean;
+  workspace_name?: string;
+}): Promise<AdminUserItem> {
+  const res = await apiFetch(`${BASE_URL}/admin/users`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<AdminUserItem>(res);
+}
+
+export async function updateAdminUser(
+  userId: string,
+  payload: { is_platform_admin?: boolean; is_active?: boolean }
+): Promise<AdminUserItem> {
+  const res = await apiFetch(`${BASE_URL}/admin/users/${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<AdminUserItem>(res);
+}
+
+export async function deleteAdminUser(userId: string): Promise<{ status: string; user_id: string }> {
+  const res = await apiFetch(`${BASE_URL}/admin/users/${encodeURIComponent(userId)}`, {
+    method: "DELETE",
+  });
+  return handleResponse<{ status: string; user_id: string }>(res);
+}
+
 export async function fetchHealth(): Promise<HealthStatus> {
   const res = await apiFetch(`${BASE_URL}/health`);
   return handleResponse<HealthStatus>(res);

@@ -57,10 +57,13 @@ import {
   createWorkspace,
 } from "./api/client";
 import { streamAgentQuery } from "./api/stream";
-import { Terminal, Layers, ShieldCheck, Database, Info, Plus, Server, Key, Upload, Trash2, Clock, Play, Pause, X, Cpu } from "lucide-react";
+import { Terminal, Layers, ShieldCheck, Database, Info, Server, Key, Upload, Trash2, Clock, Play, Pause, X, Cpu } from "lucide-react";
 
 const LLMSettingsModal = React.lazy(() =>
   import("./components/operation/LLMSettingsModal").then((m) => ({ default: m.LLMSettingsModal }))
+);
+const UsersAdminModal = React.lazy(() =>
+  import("./components/auth/UsersAdminModal").then((m) => ({ default: m.UsersAdminModal }))
 );
 
 const AddEndpointModal = React.lazy(() =>
@@ -83,6 +86,7 @@ export default function App(): JSX.Element {
   const [authUser, setAuthUser] = useState<AuthUser | null>(() => getStoredAuthUser());
   const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(() => Boolean(getAuthToken()));
   const [isCreateWorkspaceModalOpen, setIsCreateWorkspaceModalOpen] = useState(false);
+  const [isUsersAdminModalOpen, setIsUsersAdminModalOpen] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [newWorkspaceDesc, setNewWorkspaceDesc] = useState("");
   const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false);
@@ -834,11 +838,22 @@ export default function App(): JSX.Element {
         selectedWorkspaceId={selectedWorkspaceId}
         onSelectWorkspace={setSelectedWorkspaceId}
         onOpenCreateWorkspace={() => setIsCreateWorkspaceModalOpen(true)}
+        onOpenUsersAdmin={() => setIsUsersAdminModalOpen(true)}
         onRefreshHealth={refreshHealth}
         isRefreshingHealth={isRefreshingHealth}
         currentUser={authUser}
         onLogout={handleLogout}
       />
+
+      <Suspense fallback={null}>
+        {isUsersAdminModalOpen && authUser.is_platform_admin && (
+          <UsersAdminModal
+            isOpen={isUsersAdminModalOpen}
+            onClose={() => setIsUsersAdminModalOpen(false)}
+            currentUserId={authUser.id}
+          />
+        )}
+      </Suspense>
 
       {isCreateWorkspaceModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
@@ -1105,15 +1120,6 @@ export default function App(): JSX.Element {
                   </div>
 
                   <div className="flex items-center space-x-2.5">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenAddEndpoint()}
-                      className="tactile-btn flex items-center space-x-1.5 px-3 py-2 rounded-lg text-xs font-mono text-gray-300 hover:text-white border border-surface-border cursor-pointer transition-all"
-                    >
-                      <Plus className="w-3.5 h-3.5 text-gray-400" />
-                      <span>Quick Endpoint</span>
-                    </button>
-
                     <button
                       type="button"
                       onClick={() => setIsImportModalOpen(true)}
