@@ -273,14 +273,38 @@ def create_agent_node(
 
         effective_system = system_prompt.strip() if (system_prompt and system_prompt.strip()) else ""
         if current_task:
+            # Surface compact results from earlier sub-tasks in the SAME turn so dependent
+            # sub-tasks (e.g. coordinates -> weather) reuse them instead of re-calling the same tool.
+            last_human_idx = 0
+            for i in range(len(messages) - 1, -1, -1):
+                if isinstance(messages[i], HumanMessage):
+                    last_human_idx = i
+                    break
+            prior_snippets: list[str] = []
+            for m in messages[last_human_idx:task_msg_idx]:
+                if isinstance(m, ToolMessage):
+                    t_name = getattr(m, "name", None) or "tool"
+                    raw = str(m.content or "").strip()
+                    if raw:
+                        prior_snippets.append(f"- {t_name}: {raw[:400]}")
+            prior_context_block = (
+                "\nPRIOR SUB-TASK RESULTS IN THIS TURN (reuse these values; do NOT re-call tools already executed above):\n"
+                + "\n".join(prior_snippets)
+                if prior_snippets
+                else ""
+            )
+
             task_directive = (
                 f"ACTIVE PLAN-AND-SOLVE SUB-TASK{task_label}: {current_task}\n"
                 "Focus ONLY on completing this specific sub-task right now. "
+                "Do NOT invoke any tool unrelated to this sub-task."
+                + prior_context_block
+                + "\n"
                 + (
                     "You have received tool output for this sub-task. If another tool is needed for THIS sub-task, call it; "
                     "otherwise reply briefly with the observed result so the planner can advance to the next sub-task."
                     if has_tool_results
-                    else "Call the required tool(s) for THIS sub-task now. Do not answer from memory or earlier sub-tasks."
+                    else "Call ONLY the required tool(s) for THIS sub-task now. Do not answer from old conversation memory."
                 )
             )
             effective_system = f"{effective_system}\n\n{task_directive}".strip()

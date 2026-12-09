@@ -54,6 +54,13 @@ DEFAULT_SYSTEM_PROMPT = (
     "When answering questions, call the appropriate tools. You may call multiple distinct tools if needed."
 )
 
+NO_TOOLS_SYSTEM_PROMPT = (
+    "You are an autonomous engineering, operations, and telemetry AI assistant. "
+    "There are currently NO active API tools or endpoints mounted in this workspace. "
+    "Do NOT fabricate tool calls, do NOT output fake ```tool-call blocks, and do NOT invent live telemetry. "
+    "Politely inform the user that no API endpoints are enabled in the current workspace and ask them to register or enable an API source in the API Registry tab first."
+)
+
 CORE_AGENT_DIRECTIVES = (
     "\n\nCORE EXECUTION GUIDELINES:\n"
     "1. Multi-Item & Multi-Query Directive:\n"
@@ -306,12 +313,15 @@ def execute_agent_query(
         ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
         clean_prompt, use_chart, use_rule = _resolve_prompt_capabilities(request)
         base_prompt = (ws.system_prompt.strip() if (ws and ws.system_prompt and ws.system_prompt.strip()) else DEFAULT_SYSTEM_PROMPT)
-        effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
-        if use_chart:
-            effective_system_prompt += CHART_OUTPUT_DIRECTIVE
-        if use_rule:
-            effective_system_prompt += RULE_PROPOSAL_DIRECTIVE
-            tools = list(tools) + [build_propose_rule_tool([t.name for t in tools])]
+        if not tools:
+            effective_system_prompt = NO_TOOLS_SYSTEM_PROMPT
+        else:
+            effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+            if use_chart:
+                effective_system_prompt += CHART_OUTPUT_DIRECTIVE
+            if use_rule:
+                effective_system_prompt += RULE_PROPOSAL_DIRECTIVE
+                tools = list(tools) + [build_propose_rule_tool([t.name for t in tools])]
         active_chat_model = (
             build_chat_model(ws.llm_config)
             if (ws and isinstance(getattr(ws, "llm_config", None), dict) and ws.llm_config)
@@ -785,12 +795,15 @@ def stream_agent_query(
     ws = session.scalars(select(Workspace).where(Workspace.id == request.workspace_id)).first()
     clean_prompt, use_chart, use_rule = _resolve_prompt_capabilities(request)
     base_prompt = (ws.system_prompt.strip() if (ws and ws.system_prompt and ws.system_prompt.strip()) else DEFAULT_SYSTEM_PROMPT)
-    effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
-    if use_chart:
-        effective_system_prompt += CHART_OUTPUT_DIRECTIVE
-    if use_rule:
-        effective_system_prompt += RULE_PROPOSAL_DIRECTIVE
-        tools = list(tools) + [build_propose_rule_tool([t.name for t in tools])]
+    if not tools:
+        effective_system_prompt = NO_TOOLS_SYSTEM_PROMPT
+    else:
+        effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+        if use_chart:
+            effective_system_prompt += CHART_OUTPUT_DIRECTIVE
+        if use_rule:
+            effective_system_prompt += RULE_PROPOSAL_DIRECTIVE
+            tools = list(tools) + [build_propose_rule_tool([t.name for t in tools])]
     active_chat_model = (
         build_chat_model(ws.llm_config)
         if (ws and isinstance(getattr(ws, "llm_config", None), dict) and ws.llm_config)
@@ -968,12 +981,15 @@ async def websocket_stream_agent_query(websocket: WebSocket) -> None:
                 if (ws and ws.system_prompt and ws.system_prompt.strip())
                 else DEFAULT_SYSTEM_PROMPT
             )
-            effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
-            if use_chart:
-                effective_system_prompt += CHART_OUTPUT_DIRECTIVE
-            if use_rule:
-                effective_system_prompt += RULE_PROPOSAL_DIRECTIVE
-                tools = list(tools) + [build_propose_rule_tool([t.name for t in tools])]
+            if not tools:
+                effective_system_prompt = NO_TOOLS_SYSTEM_PROMPT
+            else:
+                effective_system_prompt = base_prompt + CORE_AGENT_DIRECTIVES
+                if use_chart:
+                    effective_system_prompt += CHART_OUTPUT_DIRECTIVE
+                if use_rule:
+                    effective_system_prompt += RULE_PROPOSAL_DIRECTIVE
+                    tools = list(tools) + [build_propose_rule_tool([t.name for t in tools])]
             active_chat_model = (
                 build_chat_model(ws.llm_config)
                 if (ws and isinstance(getattr(ws, "llm_config", None), dict) and ws.llm_config)
