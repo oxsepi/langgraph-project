@@ -313,7 +313,7 @@ class _ProposeMonitoringRuleArgs(BaseModel):
     )
     name: str | None = Field(
         default=None,
-        description="Short descriptive name for the monitoring rule.",
+        description="Descriptive rule name including the specific entity/target (e.g. 'Brent Oil $95 Alert' or 'Session 47 Low ROP Alert').",
     )
     unit: str | None = Field(
         default=None,
@@ -354,9 +354,18 @@ def build_propose_rule_tool(available_tool_names: list[str] | None = None) -> St
         valid_sev = {"INFO", "WARNING", "CRITICAL"}
         clean_sev = severity.strip().upper() if severity.strip().upper() in valid_sev else "WARNING"
 
+        params_dict = dict(monitor_parameters or {})
+        if name and name.strip():
+            clean_name = name.strip()
+        elif params_dict:
+            first_entity = str(next(iter(params_dict.values()))).strip()
+            clean_name = f"{first_entity} {source_path.strip()} monitor".strip()
+        else:
+            clean_name = f"{endpoint_operation_key.strip()} · {source_path.strip()}"
+
         proposal = {
             "endpoint_operation_key": endpoint_operation_key.strip(),
-            "name": (name.strip() if name and name.strip() else f"{source_path.strip()} monitor"),
+            "name": clean_name,
             "source_path": source_path.strip(),
             "operator": clean_op,
             "threshold": threshold,
@@ -365,7 +374,7 @@ def build_propose_rule_tool(available_tool_names: list[str] | None = None) -> St
             "unit": unit.strip() if unit and unit.strip() else None,
             "monitor_enabled": bool(monitor_enabled),
             "monitor_interval_seconds": max(10, int(monitor_interval_seconds or 30)),
-            "monitor_parameters": dict(monitor_parameters or {}),
+            "monitor_parameters": params_dict,
         }
         return json.dumps(
             {

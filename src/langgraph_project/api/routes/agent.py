@@ -84,8 +84,11 @@ CHART_OUTPUT_DIRECTIVE = (
 RULE_PROPOSAL_DIRECTIVE = (
     "\n\nRULE PROPOSAL DIRECTIVE (USER REQUESTED A DETERMINISTIC MONITORING RULE):\n"
     "- You have the `propose_monitoring_rule` tool mounted.\n"
-    "- First, if you need the exact response field name, call the relevant workspace API tool once.\n"
-    "- Then you MUST call `propose_monitoring_rule` with the exact `endpoint_operation_key`, `source_path`, `operator`, `threshold`, `severity`, `message`, `monitor_interval_seconds`, and `monitor_parameters`.\n"
+    "- First, call the relevant workspace API tool once with the user's entity/parameters (e.g. type='brent' or sessionId=47) to confirm the exact JSON response field.\n"
+    "- Then call `propose_monitoring_rule` with:\n"
+    "  * `name`: a specific, descriptive rule title mentioning the entity (e.g. 'Brent Oil $95 Alert', 'Session 47 Low ROP Alert').\n"
+    "  * `endpoint_operation_key`, `source_path`, `operator`, `threshold`, `severity`, `message`, `monitor_interval_seconds`.\n"
+    "  * `monitor_parameters`: MUST include the exact parameters required to poll that endpoint (e.g. {\"type\": \"brent\"} or {\"sessionId\": 47}).\n"
     "- NEVER tell the user that you cannot set up real-time alerts — use `propose_monitoring_rule` so the Human Approval Card appears in the UI."
 )
 
@@ -659,7 +662,20 @@ def generate_agent_events(
                             and isinstance(tr.get("output"), dict)
                             and isinstance(tr["output"].get("rule_proposal"), dict)
                         ):
-                            collected_rule_proposals.append(tr["output"]["rule_proposal"])
+                            prop = dict(tr["output"]["rule_proposal"])
+                            # Auto-inherit endpoint args from earlier tool calls in this turn if LLM left monitor_parameters empty
+                            if not prop.get("monitor_parameters"):
+                                target_op = prop.get("endpoint_operation_key")
+                                for st in reversed(collected_steps):
+                                    if (
+                                        st.get("step_type") == "tool_call"
+                                        and st.get("tool_name") == target_op
+                                        and isinstance(st.get("tool_args"), dict)
+                                        and st["tool_args"]
+                                    ):
+                                        prop["monitor_parameters"] = dict(st["tool_args"])
+                                        break
+                            collected_rule_proposals.append(prop)
                     for t_res in last_tools_results:
                         sse, step = _tool_result_sse(
                             t_res.get("tool_name"),

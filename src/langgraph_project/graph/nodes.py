@@ -439,13 +439,27 @@ def create_synthesizer_node(
 
         # Deterministically append any rule_proposal returned by propose_monitoring_rule
         # in this turn so the Human-in-the-Loop approval card always renders reliably.
+        prior_tool_args_by_name: dict[str, dict[str, Any]] = {}
+        for m in current_turn_messages:
+            if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+                for tc in m.tool_calls:
+                    t_name = tc.get("name")
+                    t_args = tc.get("args")
+                    if t_name and t_name != "propose_monitoring_rule" and isinstance(t_args, dict) and t_args:
+                        prior_tool_args_by_name[str(t_name)] = dict(t_args)
+
         proposals: list[dict[str, Any]] = []
         for m in current_turn_messages:
             if isinstance(m, ToolMessage) and getattr(m, "name", None) == "propose_monitoring_rule":
                 try:
                     parsed = json.loads(m.content) if isinstance(m.content, str) else m.content
                     if isinstance(parsed, dict) and isinstance(parsed.get("rule_proposal"), dict):
-                        proposals.append(parsed["rule_proposal"])
+                        prop = dict(parsed["rule_proposal"])
+                        if not prop.get("monitor_parameters"):
+                            op_key = str(prop.get("endpoint_operation_key") or "")
+                            if op_key in prior_tool_args_by_name:
+                                prop["monitor_parameters"] = dict(prior_tool_args_by_name[op_key])
+                        proposals.append(prop)
                 except Exception:
                     pass
 
