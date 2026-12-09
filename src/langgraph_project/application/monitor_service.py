@@ -157,13 +157,23 @@ class RuleMonitorService:
         )
 
         # Persist time-series measurement into PostgreSQL measurements table
-        if observed_val is not None and exec_result.execution_id is not None:
+        # (deduplicating stagnant simulation polls where step_number has not advanced)
+        current_step_number = exec_result.data.get("step_number")
+        with self._lock:
+            prev_step_number = (self._rule_state.get(skey) or {}).get("last_step_number")
+        is_duplicate_step = (
+            current_step_number is not None
+            and prev_step_number is not None
+            and current_step_number == prev_step_number
+        )
+
+        if observed_val is not None and exec_result.execution_id is not None and not is_duplicate_step:
             try:
                 entity_key = endpoint.operation_key
                 if target_rules and target_rules[0].when_equals is not None:
                     entity_key = str(target_rules[0].when_equals)
-                elif params:
-                    first_val = next(iter(params.values()), None)
+                elif monitor_params:
+                    first_val = next(iter(monitor_params.values()), None)
                     if first_val is not None:
                         entity_key = str(first_val)
                 MeasurementRepository(session).record_measurement(
@@ -221,6 +231,7 @@ class RuleMonitorService:
                 "endpoint_operation_key": endpoint.operation_key,
                 "last_checked_at": now_iso,
                 "last_checked_mono": now_mono,
+                "last_step_number": current_step_number,
                 "last_status": "triggered",
                 "last_value": observed_val,
                 "last_error": None,
@@ -233,6 +244,7 @@ class RuleMonitorService:
                 "endpoint_operation_key": endpoint.operation_key,
                 "last_checked_at": now_iso,
                 "last_checked_mono": now_mono,
+                "last_step_number": current_step_number,
                 "last_status": "ok",
                 "last_value": observed_val,
                 "last_error": None,

@@ -73,7 +73,19 @@ def _build_tool_description(
         sections.append("\n".join(param_lines))
 
     if version.http_method in BODY_METHODS or version.request_body_schema:
-        sections.append("Request Body: Accepts a 'body' JSON object containing payload fields.")
+        schema = version.request_body_schema if isinstance(version.request_body_schema, dict) else {}
+        props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+        req_fields = set(schema.get("required") or []) if isinstance(schema.get("required"), list) else set()
+        if props:
+            body_lines = ["Request Body (pass as 'body' JSON object with these fields):"]
+            for fname, fmeta in props.items():
+                ftype = (fmeta.get("type") if isinstance(fmeta, dict) else None) or "any"
+                freq = "required" if fname in req_fields else "optional"
+                fdesc = f": {fmeta.get('description')}" if (isinstance(fmeta, dict) and fmeta.get("description")) else ""
+                body_lines.append(f"  - {fname} ({ftype}, {freq}){fdesc}")
+            sections.append("\n".join(body_lines))
+        else:
+            sections.append("Request Body: Accepts a 'body' JSON object containing payload fields.")
 
     return "\n\n".join(sections)
 

@@ -340,12 +340,24 @@ def _parse_postman_collection(doc: dict[str, Any], filename: str | None = None) 
             if isinstance(var, dict) and var.get("key"):
                 variables[str(var["key"])] = str(var.get("value") or "")
 
-    def _substitute_vars(text: str) -> str:
+    _BASE_URL_VAR_NAMES = {"baseurl", "base_url", "host", "url", "api_url", "apiurl", "server"}
+
+    def _substitute_base_vars(text: str) -> str:
+        """Substitute base-URL collection variables while keeping path variables dynamic."""
         out = text
         for vk, vv in variables.items():
-            if vv:
+            if vv and (vk.lower() in _BASE_URL_VAR_NAMES or vv.startswith(("http://", "https://"))):
                 out = out.replace(f"{{{{{vk}}}}}", vv)
         return out
+
+    def _resolve_query_default(raw_val: Any) -> Any:
+        if not isinstance(raw_val, str):
+            return raw_val
+        m = re.fullmatch(r"\{\{([a-zA-Z0-9_.-]+)\}\}", raw_val.strip())
+        if m:
+            var_val = variables.get(m.group(1))
+            return var_val if var_val else None
+        return raw_val
 
     warnings: list[str] = []
     auth = _extract_postman_auth(doc.get("auth"), source_name)
@@ -380,16 +392,16 @@ def _parse_postman_collection(doc: dict[str, Any], filename: str | None = None) 
             query_items: list[Any] = []
             path_vars: list[Any] = []
             if isinstance(raw_url_obj, str):
-                raw_url = _substitute_vars(raw_url_obj.strip())
+                raw_url = _substitute_base_vars(raw_url_obj.strip())
             elif isinstance(raw_url_obj, dict):
-                raw_url = _substitute_vars(str(raw_url_obj.get("raw") or "").strip())
+                raw_url = _substitute_base_vars(str(raw_url_obj.get("raw") or "").strip())
                 if not raw_url:
                     proto = str(raw_url_obj.get("protocol") or "https")
                     host = raw_url_obj.get("host")
                     host_str = ".".join(host) if isinstance(host, list) else str(host or "")
                     path_list = raw_url_obj.get("path")
                     path_part = "/".join(path_list) if isinstance(path_list, list) else str(path_list or "")
-                    raw_url = _substitute_vars(f"{proto}://{host_str}/{path_part}")
+                    raw_url = _substitute_base_vars(f"{proto}://{host_str}/{path_part}")
                 if isinstance(raw_url_obj.get("query"), list):
                     query_items = raw_url_obj["query"]
                 if isinstance(raw_url_obj.get("variable"), list):
@@ -400,7 +412,8 @@ def _parse_postman_collection(doc: dict[str, Any], filename: str | None = None) 
                 detected_base_url = f"{parsed_url.scheme}://{parsed_url.netloc}".rstrip("/")
 
             path_str = parsed_url.path or "/"
-            # Convert Postman :param segments into OpenAPI {param} syntax
+            # Convert Postman {{var}} and :param segments into OpenAPI {param} syntax
+            path_str = re.sub(r"\{\{([a-zA-Z0-9_]+)\}\}", r"{\1}", path_str)
             path_str = re.sub(r":([a-zA-Z0-9_]+)", r"{\1}", path_str)
             if not path_str.startswith("/"):
                 path_str = f"/{path_str}"
@@ -436,12 +449,14 @@ def _parse_postman_collection(doc: dict[str, Any], filename: str | None = None) 
             for match in re.findall(r"\{([a-zA-Z0-9_]+)\}", path_str):
                 if ("path", match) not in seen_params:
                     seen_params.add(("path", match))
+                    default_from_var = variables.get(match) or None
                     params.append(
                         ParsedParameterSpec(
                             name=match,
                             location="path",
                             data_type="string",
                             is_required=True,
+                            default_value=default_from_var,
                         )
                     )
 
@@ -458,7 +473,7 @@ def _parse_postman_collection(doc: dict[str, Any], filename: str | None = None) 
                             location="query",
                             data_type="string",
                             is_required=False,
-                            default_value=qp.get("value"),
+                            default_value=_resolve_query_default(qp.get("value")),
                             description=str(qp.get("description")).strip() if qp.get("description") else None,
                         )
                     )
