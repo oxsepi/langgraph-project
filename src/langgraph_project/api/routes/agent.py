@@ -70,7 +70,19 @@ CORE_AGENT_DIRECTIVES = (
     "   ```chart-spec\n"
     "   {\"type\": \"bar\", \"title\": \"Short Title\", \"unit\": \"optional unit\", \"data\": [{\"label\": \"Item A\", \"value\": 12.5}, {\"label\": \"Item B\", \"value\": 34.0}]}\n"
     "   ```\n"
-    "   Use type \"line\" or \"area\" for time-series and \"bar\" or \"pie\" for item comparisons. Output valid JSON only."
+    "   Use type \"line\" or \"area\" for time-series and \"bar\" or \"pie\" for item comparisons. Output valid JSON only.\n"
+    "5. Human-in-the-Loop Deterministic Monitoring Rule Proposal:\n"
+    "   - When the user asks to monitor a system/metric, set up an alert, watch a threshold, or create a deterministic safety rule "
+    "(e.g. \"monitor ROP and alert if it drops below 5\", \"alert when pressure exceeds 3000\"):\n"
+    "   - NEVER claim the rule is already saved or active. Instead, explain the proposed rule and append a fenced ```rule-proposal JSON block "
+    "so the user can review, edit, and explicitly approve it in the UI:\n"
+    "   ```rule-proposal\n"
+    "   {\"endpoint_operation_key\": \"exact_tool_name\", \"name\": \"Short Rule Name\", \"source_path\": \"field_or_nested.path\", "
+    "\"operator\": \"<\", \"threshold\": 5, \"severity\": \"WARNING\", \"message\": \"Clear alert message\", \"unit\": \"optional unit\", "
+    "\"monitor_enabled\": true, \"monitor_interval_seconds\": 30, \"monitor_parameters\": {}}\n"
+    "   ```\n"
+    "   - Allowed operators: \">\", \">=\", \"<\", \"<=\", \"==\", \"!=\", \"between\". Allowed severities: \"INFO\", \"WARNING\", \"CRITICAL\".\n"
+    "   - If you invoke a tool first to inspect live data, copy the exact JSON key path into \"source_path\" and the exact tool arguments into \"monitor_parameters\". Output valid JSON only."
 )
 
 

@@ -1,6 +1,8 @@
 import React, { Suspense, useMemo, useState } from "react";
 import { Check, Copy, Sparkles } from "lucide-react";
 import { parseResponseSegments } from "../../utils/chartParser";
+import { CreateEndpointRulePayload, EndpointItem } from "../../types/workspace";
+import { RuleProposalCard } from "./RuleProposalCard";
 
 const LazyChartBlock = React.lazy(() =>
   import("./ChartBlock").then((m) => ({ default: m.ChartBlock }))
@@ -10,12 +12,16 @@ interface FinalResponseCardProps {
   response: string;
   isStreaming: boolean;
   hasAlerts: boolean;
+  endpoints?: EndpointItem[];
+  onApproveRuleProposal?: (endpointId: string, payload: CreateEndpointRulePayload) => Promise<void>;
 }
 
 export const FinalResponseCard: React.FC<FinalResponseCardProps> = ({
   response,
   isStreaming,
   hasAlerts,
+  endpoints = [],
+  onApproveRuleProposal,
 }) => {
   const [copied, setCopied] = useState(false);
   const segments = useMemo(() => parseResponseSegments(response), [response]);
@@ -87,14 +93,21 @@ export const FinalResponseCard: React.FC<FinalResponseCardProps> = ({
                 >
                   <LazyChartBlock spec={seg.spec} />
                 </Suspense>
-              ) : (
+              ) : seg.kind === "rule_proposal" && onApproveRuleProposal ? (
+                <RuleProposalCard
+                  key={`rule-${idx}`}
+                  proposal={seg.proposal}
+                  endpoints={endpoints}
+                  onApprove={onApproveRuleProposal}
+                />
+              ) : seg.kind === "text" ? (
                 <div
                   key={`text-${idx}`}
                   className="text-xs font-mono text-gray-200 leading-relaxed whitespace-pre-wrap selection:bg-brand-500 selection:text-white"
                 >
                   {seg.text}
                 </div>
-              )
+              ) : null
             )}
           </div>
         ) : (

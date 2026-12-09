@@ -26,6 +26,7 @@ import {
   EndpointItem,
   CreateEndpointPayload,
   UpdateEndpointPayload,
+  CreateEndpointRulePayload,
   APISourceItem,
   CreateAPISourcePayload,
   ImportOpenAPISourceOptions,
@@ -37,6 +38,7 @@ import {
   fetchWorkspaceEndpoints,
   fetchSafetyRules,
   deleteSafetyRule,
+  createEndpointRule,
   fetchMonitorStatus,
   clearMonitorAlerts,
   checkMonitorRuleNow,
@@ -1096,6 +1098,19 @@ export default function App(): JSX.Element {
                   response={finalResponse}
                   isStreaming={isStreaming}
                   hasAlerts={alerts.length > 0}
+                  endpoints={endpoints}
+                  onApproveRuleProposal={async (epId, payload: CreateEndpointRulePayload) => {
+                    await createEndpointRule(epId, payload);
+                    await Promise.all([
+                      fetchSafetyRules(selectedWorkspaceId || undefined)
+                        .then(setSafetyRules)
+                        .catch(() => {}),
+                      fetchMonitorStatus(selectedWorkspaceId || undefined)
+                        .then(setMonitorStatus)
+                        .catch(() => {}),
+                      loadAuditData(),
+                    ]);
+                  }}
                 />
               </div>
             )}

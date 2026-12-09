@@ -15,9 +15,27 @@ export interface ChartSpec {
   data: Record<string, unknown>[];
 }
 
+export type RuleOperator = ">" | ">=" | "<" | "<=" | "==" | "!=" | "between";
+export type RuleSeverity = "INFO" | "WARNING" | "CRITICAL";
+
+export interface RuleProposalSpec {
+  endpoint_operation_key?: string;
+  name?: string;
+  source_path: string;
+  operator: RuleOperator;
+  threshold: number | [number, number];
+  severity: RuleSeverity;
+  message: string;
+  unit?: string;
+  monitor_enabled: boolean;
+  monitor_interval_seconds: number;
+  monitor_parameters: Record<string, unknown>;
+}
+
 export type ResponseSegment =
   | { kind: "text"; text: string }
-  | { kind: "chart"; spec: ChartSpec };
+  | { kind: "chart"; spec: ChartSpec }
+  | { kind: "rule_proposal"; proposal: RuleProposalSpec };
 
 export const CHART_PALETTE = [
   "#38bdf8",
@@ -28,7 +46,69 @@ export const CHART_PALETTE = [
   "#22d3ee",
 ];
 
-const CHART_BLOCK_RE = /```chart-spec\s*([\s\S]*?)```/gi;
+const STRUCTURED_BLOCK_RE = /```(chart-spec|rule-proposal)\s*([\s\S]*?)```/gi;
+
+const VALID_OPERATORS = new Set<RuleOperator>([">", ">=", "<", "<=", "==", "!=", "between"]);
+const VALID_SEVERITIES = new Set<RuleSeverity>(["INFO", "WARNING", "CRITICAL"]);
+
+export function normalizeRuleProposal(raw: unknown): RuleProposalSpec | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+
+  const sourcePath = String(obj.source_path ?? obj.field ?? obj.metric ?? "").trim();
+  if (!sourcePath) return null;
+
+  const rawOp = String(obj.operator ?? ">").trim() as RuleOperator;
+  const operator: RuleOperator = VALID_OPERATORS.has(rawOp) ? rawOp : ">";
+
+  let threshold: number | [number, number];
+  if (operator === "between" && Array.isArray(obj.threshold) && obj.threshold.length === 2) {
+    const lo = toNumeric(obj.threshold[0]);
+    const hi = toNumeric(obj.threshold[1]);
+    if (lo === null || hi === null) return null;
+    threshold = [lo, hi];
+  } else {
+    const n = toNumeric(obj.threshold);
+    if (n === null) return null;
+    threshold = n;
+  }
+
+  const rawSev = String(obj.severity ?? "WARNING").trim().toUpperCase() as RuleSeverity;
+  const severity: RuleSeverity = VALID_SEVERITIES.has(rawSev) ? rawSev : "WARNING";
+
+  const rawInterval = toNumeric(obj.monitor_interval_seconds);
+  const monitorInterval = rawInterval !== null ? Math.max(10, Math.round(rawInterval)) : 30;
+  const monitorEnabled = obj.monitor_enabled === undefined ? true : Boolean(obj.monitor_enabled);
+
+  const monitorParams =
+    obj.monitor_parameters &&
+    typeof obj.monitor_parameters === "object" &&
+    !Array.isArray(obj.monitor_parameters)
+      ? (obj.monitor_parameters as Record<string, unknown>)
+      : {};
+
+  const message =
+    typeof obj.message === "string" && obj.message.trim()
+      ? obj.message.trim()
+      : `Alert: ${sourcePath} ${operator} ${Array.isArray(threshold) ? threshold.join("..") : threshold}`;
+
+  return {
+    endpoint_operation_key:
+      typeof obj.endpoint_operation_key === "string" && obj.endpoint_operation_key.trim()
+        ? obj.endpoint_operation_key.trim()
+        : undefined,
+    name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : undefined,
+    source_path: sourcePath,
+    operator,
+    threshold,
+    severity,
+    message,
+    unit: typeof obj.unit === "string" && obj.unit.trim() ? obj.unit.trim() : undefined,
+    monitor_enabled: monitorEnabled,
+    monitor_interval_seconds: monitorInterval,
+    monitor_parameters: monitorParams,
+  };
+}
 
 function toNumeric(val: unknown): number | null {
   if (typeof val === "number" && Number.isFinite(val)) return val;
@@ -116,26 +196,37 @@ export function parseResponseSegments(content: string): ResponseSegment[] {
   const segments: ResponseSegment[] = [];
   let lastIndex = 0;
 
-  CHART_BLOCK_RE.lastIndex = 0;
+  STRUCTURED_BLOCK_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = CHART_BLOCK_RE.exec(content)) !== null) {
+  while ((match = STRUCTURED_BLOCK_RE.exec(content)) !== null) {
     const before = content.slice(lastIndex, match.index).trim();
     if (before) {
       segments.push({ kind: "text", text: before });
     }
 
-    const rawJson = (match[1] || "").trim();
-    let parsedSpec: ChartSpec | null = null;
+    const blockKind = (match[1] || "").toLowerCase();
+    const rawJson = (match[2] || "").trim();
+    let parsed: unknown = null;
     try {
-      parsedSpec = normalizeChartSpec(JSON.parse(rawJson));
+      parsed = JSON.parse(rawJson);
     } catch {
-      parsedSpec = null;
+      parsed = null;
     }
 
-    if (parsedSpec) {
-      segments.push({ kind: "chart", spec: parsedSpec });
-    } else if (match[0].trim()) {
-      segments.push({ kind: "text", text: match[0].trim() });
+    if (blockKind === "chart-spec") {
+      const parsedSpec = parsed ? normalizeChartSpec(parsed) : null;
+      if (parsedSpec) {
+        segments.push({ kind: "chart", spec: parsedSpec });
+      } else if (match[0].trim()) {
+        segments.push({ kind: "text", text: match[0].trim() });
+      }
+    } else if (blockKind === "rule-proposal") {
+      const proposal = parsed ? normalizeRuleProposal(parsed) : null;
+      if (proposal) {
+        segments.push({ kind: "rule_proposal", proposal });
+      } else if (match[0].trim()) {
+        segments.push({ kind: "text", text: match[0].trim() });
+      }
     }
 
     lastIndex = match.index + match[0].length;
