@@ -172,6 +172,8 @@ export default function App(): JSX.Element {
   const [prompt, setPrompt] = useState(
     "Find coordinates of Ilam and fetch its live weather."
   );
+  const [enableChart, setEnableChart] = useState(false);
+  const [enableRuleProposal, setEnableRuleProposal] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [executionSteps, setExecutionSteps] = useState<ExecutionGraphNode[]>([]);
   const [missionPlan, setMissionPlan] = useState<PlanItem[]>([]);
@@ -244,7 +246,13 @@ export default function App(): JSX.Element {
 
     try {
       await streamAgentQuery(
-        { prompt, workspace_id: selectedWorkspaceId, session_id: sessionId },
+        {
+          prompt,
+          workspace_id: selectedWorkspaceId,
+          session_id: sessionId,
+          enable_chart: enableChart,
+          enable_rule_proposal: enableRuleProposal,
+        },
         {
           onEvent: (event: AgentStreamEvent) => {
             const now = new Date().toLocaleTimeString();
@@ -1084,6 +1092,10 @@ export default function App(): JSX.Element {
                   disabled={!selectedWorkspaceId}
                   sessionId={sessionId}
                   onResetSession={handleResetSession}
+                  enableChart={enableChart}
+                  onToggleChart={() => setEnableChart((v) => !v)}
+                  enableRuleProposal={enableRuleProposal}
+                  onToggleRuleProposal={() => setEnableRuleProposal((v) => !v)}
                 />
 
                 {/* 4. Live Row-by-Row LangGraph Execution Trace */}

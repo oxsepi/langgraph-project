@@ -20,6 +20,8 @@ export interface AgentQueryRequest {
   prompt: string;
   workspace_id: string;
   session_id?: string | null;
+  enable_chart?: boolean;
+  enable_rule_proposal?: boolean;
 }
 
 export interface AgentQueryResponse {

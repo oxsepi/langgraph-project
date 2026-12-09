@@ -396,27 +396,33 @@ def create_synthesizer_node(
 
         messages = _drop_dangling_tool_call_messages(messages)
 
+        # Scope synthesis strictly to the current user turn so older conversation
+        # memory never leaks unrelated items into the current turn's response.
+        last_human_idx = -1
+        for i in range(len(messages) - 1, -1, -1):
+            if isinstance(messages[i], HumanMessage):
+                last_human_idx = i
+                break
+        current_turn_messages = messages[last_human_idx:] if last_human_idx >= 0 else messages
+
         synthesis_directive = (
             "You are an operational intelligence synthesizer. "
             "All required tool invocations and telemetry for this mission have finished executing.\n\n"
             "SYNTHESIS GUIDELINES:\n"
-            "1. Multi-Item Coverage: Synthesize and explicitly present the collected findings for EVERY requested item and entity. "
-            "Never drop earlier tool results; synthesize all gathered telemetry into one complete response.\n"
-            "2. Structured Presentation: Format your response clearly using bullet points, bold key values, or markdown tables.\n"
-            "3. Factuality: Accurately report observed values from the tool results. If any tool returned a restriction or error, explain it clearly.\n"
-            "4. Safety Violations: If any safety alerts or critical violations are present, highlight them prominently.\n"
-            "5. Visual Chart Block: When the user asks for a chart or when comparing 2+ numeric values/time-series points, "
-            "append a valid ```chart-spec JSON block (e.g. {\"type\":\"bar\",\"title\":\"Comparison\",\"unit\":\"USD\",\"data\":[{\"label\":\"A\",\"value\":10},{\"label\":\"B\",\"value\":25}]})."
+            "1. Current-Turn Coverage: Answer ONLY the user's latest request using the tool results from this turn. "
+            "Do NOT repeat or summarize unrelated data from earlier conversation turns.\n"
+            "2. Multi-Item Coverage: If the user requested multiple items in this turn, explicitly report every one.\n"
+            "3. Structured Presentation: Format your response clearly using bullet points, bold key values, or markdown tables.\n"
+            "4. Factuality: Accurately report observed values from the tool results. If any tool returned a restriction or error, explain it clearly.\n"
+            "5. Safety Violations: If any safety alerts or critical violations are present, highlight them prominently.\n"
+            "6. No Unsolicited Charts: Do NOT output a ```chart-spec block unless explicitly instructed in the system directives above."
         )
         if system_prompt and system_prompt.strip():
             full_directive = f"{system_prompt.strip()}\n\n{synthesis_directive}"
         else:
             full_directive = synthesis_directive
 
-        if messages and isinstance(messages[0], SystemMessage):
-            synthesis_messages = [SystemMessage(content=full_directive)] + messages[1:]
-        else:
-            synthesis_messages = [SystemMessage(content=full_directive)] + messages
+        synthesis_messages = [SystemMessage(content=full_directive)] + current_turn_messages
 
         # Ensure the conversation ends on a user turn so OpenAI-compatible local models
         # (such as Qwen in LM Studio) do not return an empty completion after an assistant turn.
@@ -424,13 +430,34 @@ def create_synthesizer_node(
             synthesis_messages.append(
                 HumanMessage(
                     content=(
-                        "Provide the final consolidated response now, explicitly listing the result "
-                        "for every requested item from the tool outputs above."
+                        "Provide the final consolidated response for the user's latest request above."
                     )
                 )
             )
 
         response = model.invoke(synthesis_messages)
+
+        # Deterministically append any rule_proposal returned by propose_monitoring_rule
+        # in this turn so the Human-in-the-Loop approval card always renders reliably.
+        proposals: list[dict[str, Any]] = []
+        for m in current_turn_messages:
+            if isinstance(m, ToolMessage) and getattr(m, "name", None) == "propose_monitoring_rule":
+                try:
+                    parsed = json.loads(m.content) if isinstance(m.content, str) else m.content
+                    if isinstance(parsed, dict) and isinstance(parsed.get("rule_proposal"), dict):
+                        proposals.append(parsed["rule_proposal"])
+                except Exception:
+                    pass
+
+        if proposals:
+            text = str(getattr(response, "content", "") or "")
+            if "```rule-proposal" not in text:
+                blocks = [
+                    f"```rule-proposal\n{json.dumps(p, ensure_ascii=False, indent=2)}\n```"
+                    for p in proposals
+                ]
+                merged = (text.strip() + "\n\n" + "\n\n".join(blocks)).strip()
+                response = AIMessage(content=merged)
 
         updated_plan = [
             {**item, "status": "completed"}

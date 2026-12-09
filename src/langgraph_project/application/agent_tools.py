@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from langchain_core.tools import StructuredTool
 from langgraph.config import get_stream_writer
-from pydantic import Field, create_model
+from pydantic import BaseModel, Field, create_model
 from sqlalchemy.orm import Session
 
 from langgraph_project.application.api_execution_service import APIExecutionService
@@ -284,3 +284,110 @@ def load_workspace_tools(
         tools.append(tool)
 
     return tools
+
+
+class _ProposeMonitoringRuleArgs(BaseModel):
+    endpoint_operation_key: str = Field(
+        ...,
+        description="Exact operation_key (tool name) of the workspace API endpoint to monitor.",
+    )
+    source_path: str = Field(
+        ...,
+        description="JSON field path in the endpoint response to monitor (e.g. 'price', 'rop', 'standpipe_pressure', 'current.temperature_2m').",
+    )
+    operator: str = Field(
+        default=">",
+        description="Comparison operator: '>', '>=', '<', '<=', '==', '!=', or 'between'.",
+    )
+    threshold: float | list[float] = Field(
+        ...,
+        description="Numeric threshold value (or [min, max] for 'between').",
+    )
+    severity: str = Field(
+        default="WARNING",
+        description="Alert severity: 'INFO', 'WARNING', or 'CRITICAL'.",
+    )
+    message: str = Field(
+        ...,
+        description="Clear human-readable alert message when the threshold is breached.",
+    )
+    name: str | None = Field(
+        default=None,
+        description="Short descriptive name for the monitoring rule.",
+    )
+    unit: str | None = Field(
+        default=None,
+        description="Optional measurement unit (e.g. 'USD', 'psi', 'm/h', 'C').",
+    )
+    monitor_enabled: bool = Field(
+        default=True,
+        description="Whether to enable background scheduled polling once the user approves.",
+    )
+    monitor_interval_seconds: int = Field(
+        default=30,
+        description="Background polling interval in seconds (minimum 10).",
+    )
+    monitor_parameters: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Exact endpoint parameters to pass during background polling (e.g. {'type': 'brent'} or {'sessionId': 47}).",
+    )
+
+
+def build_propose_rule_tool(available_tool_names: list[str] | None = None) -> StructuredTool:
+    """Built-in HITL tool that emits a structured deterministic rule proposal for human approval."""
+
+    def _propose_rule(
+        endpoint_operation_key: str,
+        source_path: str,
+        operator: str = ">",
+        threshold: float | list[float] = 0.0,
+        severity: str = "WARNING",
+        message: str = "",
+        name: str | None = None,
+        unit: str | None = None,
+        monitor_enabled: bool = True,
+        monitor_interval_seconds: int = 30,
+        monitor_parameters: dict[str, Any] | None = None,
+    ) -> str:
+        valid_ops = {">", ">=", "<", "<=", "==", "!=", "between"}
+        clean_op = operator.strip() if operator.strip() in valid_ops else ">"
+        valid_sev = {"INFO", "WARNING", "CRITICAL"}
+        clean_sev = severity.strip().upper() if severity.strip().upper() in valid_sev else "WARNING"
+
+        proposal = {
+            "endpoint_operation_key": endpoint_operation_key.strip(),
+            "name": (name.strip() if name and name.strip() else f"{source_path.strip()} monitor"),
+            "source_path": source_path.strip(),
+            "operator": clean_op,
+            "threshold": threshold,
+            "severity": clean_sev,
+            "message": message.strip() or f"Alert: {source_path.strip()} {clean_op} {threshold}",
+            "unit": unit.strip() if unit and unit.strip() else None,
+            "monitor_enabled": bool(monitor_enabled),
+            "monitor_interval_seconds": max(10, int(monitor_interval_seconds or 30)),
+            "monitor_parameters": dict(monitor_parameters or {}),
+        }
+        return json.dumps(
+            {
+                "status": "proposal_ready",
+                "rule_proposal": proposal,
+                "note": "Draft rule prepared for human review and approval in the UI. Do NOT claim it is already active.",
+            },
+            ensure_ascii=False,
+        )
+
+    names_hint = (
+        f" Available workspace endpoints: {', '.join(available_tool_names)}."
+        if available_tool_names
+        else ""
+    )
+    return StructuredTool(
+        name="propose_monitoring_rule",
+        description=(
+            "Create a Human-in-the-Loop deterministic monitoring rule proposal for the user to review and approve in the UI. "
+            "Use this tool whenever the user asks to monitor a metric, watch a condition, or alert when a value crosses a threshold."
+            + names_hint
+        ),
+        args_schema=_ProposeMonitoringRuleArgs,
+        func=_propose_rule,
+    )
